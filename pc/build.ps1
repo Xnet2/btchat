@@ -7,6 +7,9 @@ $src = Join-Path $PSScriptRoot 'BTChat.cs'
 $ico = Join-Path $env:TEMP 'BTChat.ico'
 $refs = @("/r:$fw\System.Web.Extensions.dll", '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Core.dll', '/r:System.Management.dll',
   "/r:$fw\WPF\PresentationCore.dll", "/r:$fw\WPF\WindowsBase.dll", "/r:$fw\System.Xaml.dll")
+# הגופן Rubik (רישיון OFL) נארז בתוך הקובץ
+$fonts = Join-Path $PSScriptRoot 'fonts'
+$refs += @("/resource:$fonts\Rubik-Regular.ttf,Rubik-Regular.ttf", "/resource:$fonts\Rubik-Bold.ttf,Rubik-Bold.ttf")
 
 # שלב 1: בנייה בלי אייקון, כדי שהתוכנה תצייר את האייקון של עצמה
 $tmp = Join-Path $env:TEMP 'BTChat-noicon.exe'

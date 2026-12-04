@@ -32,7 +32,7 @@ namespace BTChat
     static class Program
     {
         public static readonly Guid ServiceUuid = new Guid("6f1c2a8e-3b7d-4e59-a1c4-9d8e7f6a5b32");
-        public const string Version = "1.0.0";
+        public const string Version = "1.16";
         public const string Name = "ביטיצ'אט";
         public static bool TestMode;
 
@@ -70,11 +70,17 @@ namespace BTChat
             Application.SetCompatibleTextRenderingDefault(false);
             if (AutoStart.RunningFromTemp() && !TestMode)
             {
-                MessageBox.Show(
-                    "צריך לחלץ את הקבצים לפני ההפעלה.\n\nלוחצים לחיצה ימנית על קובץ ה-ZIP ← \"חלץ הכל\", ואז מפעילים את BTChat.exe מהתיקייה שנוצרה.",
-                    Name, MessageBoxButtons.OK, MessageBoxIcon.Information, MessageBoxDefaultButton.Button1,
-                    MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
+                AskDialog.Ask("צריך לחלץ את הקבצים",
+                    "לוחצים לחיצה ימנית על קובץ ה-ZIP ← \"חלץ הכל\", ואז מפעילים את BTChat.exe מהתיקייה שנוצרה.", "הבנתי", null, true);
                 return;
+            }
+            // הופעלה אוטומטית עם הדלקת המחשב: שואלים קודם אם להפעיל
+            if (HasArg(args, "/tray") && !TestMode && State.Load().AskOnBoot)
+            {
+                if (!AskDialog.Ask("להפעיל את " + Name + "?",
+                    "כדי שהצ'אטים של גוגל צ'אט יגיעו לנגן בבלוטות'. אפשר לבטל את השאלה הזו בחלון התוכנה, ב\"הגדרות נוספות\".",
+                    "הפעלה", "לא עכשיו", true))
+                    return;
             }
             var core = new Core();
             core.Start();
@@ -213,6 +219,7 @@ namespace BTChat
         public string LastAddr = "";
         public bool AutoStartDone;
         public bool HideChrome = true;
+        public bool AskOnBoot = true;   // בהדלקת המחשב: לשאול לפני שמפעילים
         public List<int> Accounts = new List<int> { 0 };   // מספרי החשבונות בכרום (u/0, u/1…)
 
         public static string Dir
@@ -233,6 +240,7 @@ namespace BTChat
                 s.LastAddr = Json.Str(d, "lastAddr");
                 s.AutoStartDone = Json.Bool(d, "autoStartDone", false);
                 s.HideChrome = Json.Bool(d, "hideChrome", true);
+                s.AskOnBoot = Json.Bool(d, "askOnBoot", true);
                 var acc = d.ContainsKey("accounts") ? d["accounts"] as object[] : null;
                 if (acc != null && acc.Length > 0)
                 {
@@ -249,7 +257,7 @@ namespace BTChat
             try
             {
                 Directory.CreateDirectory(Dir);
-                var d = Json.New("deviceAddr", DeviceAddr, "lastAddr", LastAddr, "autoStartDone", AutoStartDone, "hideChrome", HideChrome, "accounts", Accounts);
+                var d = Json.New("deviceAddr", DeviceAddr, "lastAddr", LastAddr, "autoStartDone", AutoStartDone, "hideChrome", HideChrome, "askOnBoot", AskOnBoot, "accounts", Accounts);
                 var tmp = FilePath + ".tmp";
                 File.WriteAllText(tmp, Json.Ser(d), Encoding.UTF8);
                 if (File.Exists(FilePath)) File.Delete(FilePath);
@@ -2383,7 +2391,67 @@ namespace BTChat
         public static readonly Color Amber = Color.FromArgb(234, 134, 0);
         public static readonly Color Gray = Color.FromArgb(160, 167, 182);
 
-        public static Font F(float size, bool bold) { return new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular); }
+        public static readonly Color AccentSoft = Color.FromArgb(232, 240, 254);
+
+        // הגופן Rubik ארוז בתוך התוכנה, כדי שייראה אותו דבר גם במחשב שאין בו את הגופן.
+        // נטען פעמיים: ל-GDI+ (בשביל אובייקט ה-Font) ול-GDI (שבו מצוירים הטקסטים בפועל).
+        [DllImport("gdi32.dll")] static extern IntPtr AddFontMemResourceEx(IntPtr pbFont, uint cbFont, IntPtr pdv, ref uint pcFonts);
+        static System.Drawing.Text.PrivateFontCollection fonts;
+        static FontFamily family;
+
+        static FontFamily Family
+        {
+            get
+            {
+                if (family != null) return family;
+                try
+                {
+                    fonts = new System.Drawing.Text.PrivateFontCollection();
+                    var asm = System.Reflection.Assembly.GetExecutingAssembly();
+                    foreach (var name in new[] { "Rubik-Regular.ttf", "Rubik-Bold.ttf" })
+                        using (var s = asm.GetManifestResourceStream(name))
+                        {
+                            if (s == null) continue;
+                            var data = new byte[s.Length];
+                            int read = 0;
+                            while (read < data.Length) { int n = s.Read(data, read, data.Length - read); if (n <= 0) break; read += n; }
+                            IntPtr p = Marshal.AllocCoTaskMem(data.Length);   // נשאר בזיכרון כל עוד התוכנה רצה
+                            Marshal.Copy(data, 0, p, data.Length);
+                            fonts.AddMemoryFont(p, data.Length);
+                            uint count = 0;
+                            AddFontMemResourceEx(p, (uint)data.Length, IntPtr.Zero, ref count);
+                        }
+                    if (fonts.Families.Length > 0) family = fonts.Families[0];
+                }
+                catch { }
+                if (family == null) { try { family = new FontFamily("Segoe UI"); } catch { family = FontFamily.GenericSansSerif; } }
+                return family;
+            }
+        }
+
+        public static Font F(float size, bool bold)
+        {
+            var fam = Family;
+            var st = bold && fam.IsStyleAvailable(FontStyle.Bold) ? FontStyle.Bold : FontStyle.Regular;
+            return new Font(fam, size, st);
+        }
+
+        static float scale = -1;
+        /// <summary>יחס התצוגה (125%, 150%…), כדי שהמידות יתאימו לכל מסך.</summary>
+        public static float S
+        {
+            get
+            {
+                if (scale < 0) { try { using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f; } catch { scale = 1; } }
+                return scale;
+            }
+        }
+        public static int P(float v) { return (int)Math.Round(v * S); }
+
+        public static Color Mix(Color a, Color b, float t)
+        {
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+        }
 
         public static GraphicsPath Round(RectangleF r, float rad)
         {
@@ -2513,43 +2581,41 @@ namespace BTChat
         }
     }
 
-    class CardPanel : Panel
+    // ---------------------------------------------------------------- רכיבי ממשק מעוצבים
+
+    /// <summary>כרטיס לבן עם פינות מעוגלות וצל עדין.</summary>
+    class Card : Panel
     {
-        public CardPanel() { DoubleBuffered = true; BackColor = Theme.Bg; SetStyle(ControlStyles.ResizeRedraw, true); }
+        public Card()
+        {
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            BackColor = Theme.Bg;
+        }
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            e.Graphics.Clear(Theme.Bg);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
-            using (var p = Theme.Round(r, 14))
+            var g = e.Graphics;
+            g.Clear(Theme.Bg);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float rad = Theme.P(16);
+            var r = new RectangleF(1, 1, Width - 3, Height - Theme.P(4));
+            using (var sh = Theme.Round(new RectangleF(r.X, r.Y + Theme.P(2), r.Width, r.Height), rad))
+            using (var b = new SolidBrush(Color.FromArgb(16, 30, 50, 90))) g.FillPath(b, sh);
+            using (var p = Theme.Round(r, rad))
             {
-                using (var b = new SolidBrush(Theme.Card)) e.Graphics.FillPath(b, p);
-                using (var pen = new Pen(Theme.Line)) e.Graphics.DrawPath(pen, p);
+                using (var b = new SolidBrush(Theme.Card)) g.FillPath(b, p);
+                using (var pen = new Pen(Theme.Line)) g.DrawPath(pen, p);
             }
         }
     }
 
-    class Dot : Control
-    {
-        Color color = Theme.Gray;
-        public Color Color { get { return color; } set { color = value; Invalidate(); } }
-        public Dot() { DoubleBuffered = true; Size = new Size(12, 12); BackColor = Theme.Card; }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var b = new SolidBrush(color)) e.Graphics.FillEllipse(b, 1, 1, Width - 3, Height - 3);
-        }
-    }
-
+    /// <summary>תווית טקסט מימין לשמאל, בשורה אחת.</summary>
     class RText : Control
     {
-        public RText(string text, Font font, Color color)
+        public RText(string text, Font font, Color color, Color back)
         {
-            Text = text; Font = font; ForeColor = color;
-            BackColor = Theme.Card;
+            Text = text; Font = font; ForeColor = color; BackColor = back;
             RightToLeft = RightToLeft.No;
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
         }
         protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
         protected override void OnPaint(PaintEventArgs e)
@@ -2561,138 +2627,517 @@ namespace BTChat
         }
     }
 
-    class FlatBtn : Button
+    /// <summary>תגית מצב קטנה: נקודה צבעונית ומילה, על רקע בגוון בהיר של אותו צבע.</summary>
+    class Pill : Control
     {
-        public FlatBtn(string text, bool primary)
+        Color color = Theme.Gray;
+        public Pill()
         {
+            Font = Theme.F(9.5f, true);
+            BackColor = Theme.Card;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        }
+        public void Set(string text, Color c)
+        {
+            if (Text == text && color == c) return;
+            Text = text; color = c; Invalidate();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var ts = TextRenderer.MeasureText(g, Text, Font, Size.Empty, TextFormatFlags.NoPadding);
+            int dot = Theme.P(8), pad = Theme.P(12), gap = Theme.P(7);
+            int w = Math.Min(Width - 1, ts.Width + dot + gap + pad * 2);
+            var r = new RectangleF(0.5f, 0.5f, w, Height - 1.5f);
+            using (var p = Theme.Round(r, r.Height / 2))
+            using (var b = new SolidBrush(Theme.Mix(color, Color.White, 0.85f))) g.FillPath(b, p);
+            float dx = w - pad - dot, dy = (Height - dot) / 2f;
+            using (var b = new SolidBrush(color)) g.FillEllipse(b, dx, dy, dot, dot);
+            var tr = new Rectangle(pad - 2, 0, (int)dx - gap - pad + 4, Height);
+            TextRenderer.DrawText(g, Text, Font, tr, Theme.Mix(color, Color.Black, 0.35f),
+                TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        }
+    }
+
+    enum BtnKind { Primary, Tonal, Outline, Link }
+
+    /// <summary>כפתור מעוגל: מלא, בגוון בהיר, עם מסגרת, או כקישור.</summary>
+    class RoundBtn : Control
+    {
+        readonly BtnKind kind;
+        bool hover, down;
+        public RoundBtn(string text, BtnKind kind, Color back)
+        {
+            this.kind = kind;
             Text = text;
-            FlatStyle = FlatStyle.Flat;
             Font = Theme.F(10, true);
             Cursor = Cursors.Hand;
-            Height = 38;
-            FlatAppearance.BorderSize = primary ? 0 : 1;
-            FlatAppearance.BorderColor = Theme.Line;
-            BackColor = primary ? Theme.Accent : Theme.Card;
-            ForeColor = primary ? Color.White : Theme.Text;
-            FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(8, 72, 175) : Color.FromArgb(242, 245, 250);
-            UseVisualStyleBackColor = false;
+            BackColor = back;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        }
+        public int PreferredWidth(int min) { return Math.Max(min, TextRenderer.MeasureText(Text, Font).Width + Theme.P(36)); }
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            Color fill, fg, border = Color.Empty;
+            float t = down ? 0.2f : hover ? 0.1f : 0f;
+            switch (kind)
+            {
+                case BtnKind.Primary: fill = Theme.Mix(Theme.Accent, Color.Black, t); fg = Color.White; break;
+                case BtnKind.Tonal: fill = Theme.Mix(Theme.AccentSoft, Theme.Accent, t); fg = Theme.Mix(Theme.Accent, Color.Black, 0.15f); break;
+                case BtnKind.Outline: fill = Theme.Mix(BackColor, Theme.Accent, t * 0.5f); fg = Theme.Accent; border = Theme.Line; break;
+                default: fill = Theme.Mix(BackColor, Theme.Accent, t * 0.6f); fg = Theme.Accent; break;
+            }
+            using (var p = Theme.Round(r, r.Height / 2))
+            {
+                if (fill != BackColor) using (var b = new SolidBrush(fill)) g.FillPath(b, p);
+                if (border != Color.Empty) using (var pen = new Pen(border)) g.DrawPath(pen, p);
+            }
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.RightToLeft | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    /// <summary>שורת הגדרה עם מתג (כמו בטלפון): כותרת, הסבר קצר, ומתג בצד שמאל.</summary>
+    class ToggleRow : Control
+    {
+        bool on;
+        readonly string sub;
+        readonly Font subFont = Theme.F(9, false);
+        public event Action Changed;
+        public ToggleRow(string text, string sub)
+        {
+            Text = text; this.sub = sub;
+            Font = Theme.F(10.5f, false);
+            Cursor = Cursors.Hand;
+            BackColor = Theme.Card;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        }
+        public bool Checked { get { return on; } set { if (on != value) { on = value; Invalidate(); } } }
+        protected override void OnClick(EventArgs e)
+        {
+            base.OnClick(e);
+            if (!Enabled) return;
+            on = !on; Invalidate();
+            var h = Changed; if (h != null) h();
+        }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int tw = Theme.P(42), th = Theme.P(24), k = th - Theme.P(6);
+            var tr = new RectangleF(Theme.P(2), (Height - th) / 2f, tw, th);
+            Color track = !Enabled ? Theme.Line : on ? Theme.Accent : Color.FromArgb(196, 202, 212);
+            using (var p = Theme.Round(tr, th / 2f)) using (var b = new SolidBrush(track)) g.FillPath(b, p);
+            float kx = on ? tr.X + Theme.P(3) : tr.Right - Theme.P(3) - k;   // בעברית: דלוק = העיגול בצד שמאל
+            g.FillEllipse(Brushes.White, kx, tr.Y + Theme.P(3), k, k);
+            int left = (int)tr.Right + Theme.P(14);
+            var flags = TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+            Color fg = Enabled ? Theme.Text : Theme.Gray;
+            if (string.IsNullOrEmpty(sub))
+                TextRenderer.DrawText(g, Text, Font, new Rectangle(left, 0, Width - left, Height), fg, flags | TextFormatFlags.VerticalCenter);
+            else
+            {
+                int half = Height / 2;
+                TextRenderer.DrawText(g, Text, Font, new Rectangle(left, 0, Width - left, half + Theme.P(2)), fg, flags | TextFormatFlags.Bottom);
+                TextRenderer.DrawText(g, sub, subFont, new Rectangle(left, half + Theme.P(3), Width - left, half - Theme.P(3)), Enabled ? Theme.Sub : Theme.Gray, flags | TextFormatFlags.Top);
+            }
+        }
+    }
+
+    /// <summary>רשימת חשבונות גוגל: עיגול עם האות הראשונה, הכתובת, המצב, וקישור "הסרה".</summary>
+    class AccountsView : Control
+    {
+        List<Account> accs = new List<Account>();
+        readonly List<KeyValuePair<Rectangle, Account>> removeRects = new List<KeyValuePair<Rectangle, Account>>();
+        Account hoverRemove;
+        public Action<Account> Remove;
+        readonly Font nameFont = Theme.F(10.5f, false), subFont = Theme.F(9, false), initFont = Theme.F(12.5f, true), linkFont = Theme.F(9.5f, false);
+        static readonly Color[] Palette = {
+            Color.FromArgb(26, 115, 232), Color.FromArgb(30, 142, 62), Color.FromArgb(217, 48, 37),
+            Color.FromArgb(161, 66, 244), Color.FromArgb(227, 116, 0), Color.FromArgb(18, 132, 147) };
+        public static int RowH { get { return Theme.P(52); } }
+
+        public AccountsView()
+        {
+            BackColor = Theme.Card;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        }
+
+        public void SetAccounts(List<Account> list) { accs = list; Invalidate(); }
+
+        static Color ColorFor(string s)
+        {
+            int h = 0;
+            foreach (char c in s) h = h * 31 + c;
+            return Palette[(h & 0x7fffffff) % Palette.Length];
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            removeRects.Clear();
+            int rh = RowH, av = Theme.P(38), gap = Theme.P(14);
+            bool canRemove = accs.Count > 1;
+            int linkW = canRemove ? TextRenderer.MeasureText("הסרה", linkFont).Width + Theme.P(12) : 0;
+            var flags = TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+            for (int i = 0; i < accs.Count; i++)
+            {
+                var a = accs[i];
+                int y = i * rh;
+                if (i > 0) using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, 0, y, Width - av - gap, y);
+                string lbl = a.Label;
+                var ar = new RectangleF(Width - av - 1, y + (rh - av) / 2f, av, av);
+                using (var b = new SolidBrush(ColorFor(lbl))) g.FillEllipse(b, ar);
+                string ini = lbl.Length > 0 ? char.ToUpper(lbl[0]).ToString() : "?";
+                TextRenderer.DrawText(g, ini, initFont, Rectangle.Round(ar), Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                int right = (int)ar.Left - gap, left = linkW + Theme.P(6);
+                int half = rh / 2;
+                TextRenderer.DrawText(g, lbl, nameFont, new Rectangle(left, y, right - left, half + Theme.P(1)), Theme.Text, flags | TextFormatFlags.Bottom);
+                string st = a.Ok ? "מחובר" : (string.IsNullOrEmpty(a.Status) ? "מתחבר…" : a.Status);
+                Color sc = a.Ok ? Theme.Green : Theme.Mix(Theme.Amber, Color.Black, 0.15f);
+                TextRenderer.DrawText(g, st, subFont, new Rectangle(left, y + half + Theme.P(2), right - left, half - Theme.P(2)), sc, flags | TextFormatFlags.Top);
+                if (canRemove)
+                {
+                    var lr = new Rectangle(0, y + (rh - Theme.P(30)) / 2, linkW, Theme.P(30));
+                    bool hv = hoverRemove == a;
+                    if (hv) using (var p = Theme.Round(lr, lr.Height / 2f)) using (var b = new SolidBrush(Theme.Mix(Theme.Card, Theme.Accent, 0.08f))) g.FillPath(b, p);
+                    TextRenderer.DrawText(g, "הסרה", linkFont, lr, hv ? Theme.Accent : Theme.Sub,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                    removeRects.Add(new KeyValuePair<Rectangle, Account>(lr, a));
+                }
+            }
+        }
+
+        Account Hit(Point pt)
+        {
+            foreach (var kv in removeRects) if (kv.Key.Contains(pt)) return kv.Value;
+            return null;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            var h = Hit(e.Location);
+            Cursor = h != null ? Cursors.Hand : Cursors.Default;
+            if (h != hoverRemove) { hoverRemove = h; Invalidate(); }
+        }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hoverRemove != null) { hoverRemove = null; Invalidate(); } }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            var h = Hit(e.Location);
+            if (h != null && Remove != null) Remove(h);
+        }
+    }
+
+    /// <summary>יומן הפעילות: שעה באפור משמאל, והטקסט מימין.</summary>
+    class LogList : ListBox
+    {
+        readonly Font timeFont = Theme.F(9, false);
+        public LogList()
+        {
+            DrawMode = DrawMode.OwnerDrawFixed;
+            Font = Theme.F(10, false);
+            ItemHeight = Theme.P(27);
+            BorderStyle = BorderStyle.None;
+            IntegralHeight = false;
+            SelectionMode = SelectionMode.None;
+            BackColor = Theme.Card;
+            RightToLeft = RightToLeft.No;
+        }
+        protected override void OnDrawItem(DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= Items.Count) return;
+            var g = e.Graphics;
+            using (var b = new SolidBrush(BackColor)) g.FillRectangle(b, e.Bounds);
+            string s = Items[e.Index] as string ?? "";
+            string time = s.Length >= 8 ? s.Substring(0, 8) : "";
+            string text = s.Length > 8 ? s.Substring(8).Trim() : s;
+            int tw = TextRenderer.MeasureText(g, "00:00:00", timeFont).Width;
+            var tr = new Rectangle(e.Bounds.Left, e.Bounds.Top, tw, e.Bounds.Height);
+            TextRenderer.DrawText(g, time.Length > 5 ? time.Substring(0, 5) : time, timeFont, tr, Theme.Gray,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            var xr = new Rectangle(e.Bounds.Left + tw + Theme.P(8), e.Bounds.Top, e.Bounds.Width - tw - Theme.P(10), e.Bounds.Height);
+            TextRenderer.DrawText(g, text, Font, xr, Theme.Text,
+                TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    /// <summary>חלונית שאלה מעוצבת (במקום MessageBox): לוגו, כותרת, הסבר ושני כפתורים.</summary>
+    class AskDialog : Form
+    {
+        bool result;
+
+        AskDialog(string title, string body, string yes, string no, bool topMost)
+        {
+            AutoScaleMode = AutoScaleMode.None;
+            Text = Program.Name;
+            RightToLeft = RightToLeft.Yes;
+            RightToLeftLayout = true;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false;
+            ShowInTaskbar = topMost;
+            TopMost = topMost;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.Card;
+            KeyPreview = true;
+            using (var b = Theme.Logo(64, null)) Icon = Theme.IconOf(b);
+
+            int w = Theme.P(410), pad = Theme.P(30), y = Theme.P(26);
+            var logo = new PictureBox { Image = Theme.Logo(128, null), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Card };
+            logo.SetBounds((w - Theme.P(60)) / 2, y, Theme.P(60), Theme.P(60));
+            Controls.Add(logo);
+            y += Theme.P(72);
+
+            var tFont = Theme.F(15, true);
+            int th = TextRenderer.MeasureText(title, tFont, new Size(w - 2 * pad, 2000), TextFormatFlags.WordBreak).Height + Theme.P(4);
+            var tl = new Label { Text = title, Font = tFont, ForeColor = Theme.Text, BackColor = Theme.Card, TextAlign = ContentAlignment.MiddleCenter, AutoSize = false, UseMnemonic = false };
+            tl.SetBounds(pad, y, w - 2 * pad, th);
+            Controls.Add(tl);
+            y += th + Theme.P(6);
+
+            if (!string.IsNullOrEmpty(body))
+            {
+                var bFont = Theme.F(10.5f, false);
+                int bh = TextRenderer.MeasureText(body, bFont, new Size(w - 2 * pad, 2000), TextFormatFlags.WordBreak).Height + Theme.P(6);
+                var bl = new Label { Text = body, Font = bFont, ForeColor = Theme.Sub, BackColor = Theme.Card, TextAlign = ContentAlignment.TopCenter, AutoSize = false, UseMnemonic = false };
+                bl.SetBounds(pad, y, w - 2 * pad, bh);
+                Controls.Add(bl);
+                y += bh;
+            }
+            y += Theme.P(20);
+
+            int bhgt = Theme.P(42), gap = Theme.P(10);
+            var yesBtn = new RoundBtn(yes, BtnKind.Primary, Theme.Card);
+            int yw = yesBtn.PreferredWidth(Theme.P(130));
+            RoundBtn noBtn = null;
+            int nw = 0;
+            if (no != null) { noBtn = new RoundBtn(no, BtnKind.Outline, Theme.Card); nw = noBtn.PreferredWidth(Theme.P(120)); }
+            int total = yw + (noBtn != null ? gap + nw : 0);
+            int x = (w - total) / 2;   // החלון במראה: הכפתור הראשי מימין
+            yesBtn.SetBounds(x, y, yw, bhgt);
+            yesBtn.Click += (s, e) => { result = true; Close(); };
+            Controls.Add(yesBtn);
+            if (noBtn != null)
+            {
+                noBtn.SetBounds(x + yw + gap, y, nw, bhgt);
+                noBtn.Click += (s, e) => { result = false; Close(); };
+                Controls.Add(noBtn);
+            }
+            y += bhgt + Theme.P(24);
+            ClientSize = new Size(w, y);
+            KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { result = true; Close(); }
+                else if (e.KeyCode == Keys.Escape) { result = false; Close(); }
+            };
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            Activate();
+        }
+
+        /// <summary>מציג את השאלה ומחזיר true אם נלחץ הכפתור הראשי. no = null: כפתור אחד בלבד.</summary>
+        public static bool Ask(string title, string body, string yes, string no, bool topMost)
+        {
+            using (var d = new AskDialog(title, body, yes, no, topMost))
+            {
+                d.ShowDialog();
+                return d.result;
+            }
         }
     }
 
     class MainForm : Form
     {
         readonly Core core;
-        readonly Dot gDot = new Dot(), pDot = new Dot();
-        readonly RText gLabel = new RText("", Theme.F(11.5f, true), Theme.Text), pLabel = new RText("", Theme.F(11.5f, true), Theme.Text);
+        readonly Card gCard = new Card(), pCard = new Card(), bCard = new Card();
+        readonly Pill gPill = new Pill(), pPill = new Pill();
+        readonly RText gDetail, pDetail, verText;
+        readonly AccountsView accView = new AccountsView();
+        readonly RoundBtn addBtn, showBtn, moreBtn, refreshBtn;
+        readonly LogList logBox = new LogList();
+        readonly Panel logPage = new Panel(), setPage = new Panel();
+        readonly ToggleRow autoStart, askBoot;
         readonly ComboBox deviceBox = new ComboBox();
-        readonly ListBox logBox = new ListBox();
-        readonly CheckBox autoStart = new CheckBox();
-        readonly RText accLabel = new RText("", Theme.F(9.5f, false), Theme.Sub);
-        FlatBtn showBtn;
-        bool syncing, loadingDevices;
+        bool loadingDevices, showSettings;
+        int lastAccCount = -1;
+        string lastLogTop;
+        int lastLogCount = -1;
         public bool AllowClose;
 
-        public void SyncAutoStart() { syncing = true; autoStart.Checked = AutoStart.IsOn(); syncing = false; }
+        const int W = 480, M = 18;
+        static int P(float v) { return Theme.P(v); }
+        static int CW { get { return P(W - 2 * M); } }
+
+        public void SyncAutoStart()
+        {
+            autoStart.Checked = AutoStart.IsOn();
+            askBoot.Enabled = autoStart.Checked;
+        }
+
+        /// <summary>מיקום בתוך כרטיס, נמדד מהצד הימני.</summary>
+        static void Put(Control parent, Control c, int right, int y, int w, int h)
+        {
+            c.SetBounds(parent.Width - right - w, y, w, h);
+            parent.Controls.Add(c);
+        }
 
         public MainForm(Core core)
         {
             this.core = core;
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleMode = AutoScaleMode.None;
             Text = Program.Name;
             RightToLeft = RightToLeft.Yes;
-            RightToLeftLayout = true;
+            RightToLeftLayout = true;        // בחלון עצמו המיקום נמדד מימין
             BackColor = Theme.Bg;
             Font = Theme.F(10, false);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
-            ClientSize = new Size(470, 566);
             StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(P(W), P(600));
             using (var b = Theme.Logo(64, null)) Icon = Theme.IconOf(b);
 
-            var logo = new PictureBox { Image = Theme.Logo(128, null), Size = new Size(46, 46), Location = new Point(20, 16), BackColor = Theme.Bg, SizeMode = PictureBoxSizeMode.Zoom };
-            var title = new Label { Text = Program.Name, Font = Theme.F(19, true), ForeColor = Theme.Text, AutoSize = true, Location = new Point(74, 8), BackColor = Theme.Bg };
-            var sub = new Label { Text = "הצ'אטים של גוגל צ'אט בנגן, בבלוטות'", ForeColor = Theme.Sub, AutoSize = true, Location = new Point(77, 44), BackColor = Theme.Bg };
+            // כותרת: לוגו, שם ותיאור קצר
+            var logo = new PictureBox { Image = Theme.Logo(128, null), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Bg };
+            logo.SetBounds(P(M + 2), P(18), P(48), P(48));
+            var title = new RText(Program.Name, Theme.F(19, true), Theme.Text, Theme.Bg);
+            title.SetBounds(P(M + 62), P(14), P(300), P(34));
+            var sub = new RText("הצ'אטים של גוגל צ'אט בנגן, בבלוטות'", Theme.F(10, false), Theme.Sub, Theme.Bg);
+            sub.SetBounds(P(M + 63), P(46), P(320), P(22));
             Controls.AddRange(new Control[] { logo, title, sub });
 
             // כרטיס גוגל צ'אט
-            var c1 = new CardPanel { Location = new Point(16, 76), Size = new Size(438, 110) };
-            Put(c1, gDot, 20, 19, 12, 12);
-            Put(c1, gLabel, 40, 10, 380, 28);
-            Put(c1, accLabel, 40, 38, 380, 22);
-            showBtn = new FlatBtn("הצגת החלון", false);
-            showBtn.Click += (s, e) => { if (core.ChromeShown) core.HideChrome(); else core.ShowChrome(true); RefreshView(); };
-            Put(c1, showBtn, 20, 66, 130, 32);
-            var addBtn = new FlatBtn("הוספת חשבון", false);
+            gCard.Width = CW;
+            Put(gCard, new RText("גוגל צ'אט", Theme.F(12.5f, true), Theme.Text, Theme.Card), P(20), P(14), P(200), P(28));
+            gPill.SetBounds(P(18), P(15), P(140), P(28)); gCard.Controls.Add(gPill);
+            gDetail = new RText("", Theme.F(9.5f, false), Theme.Sub, Theme.Card);
+            Put(gCard, gDetail, P(20), P(44), CW - P(40), P(22));
+            accView.Remove = AskRemove;
+            gCard.Controls.Add(accView);
+            addBtn = new RoundBtn("הוספת חשבון", BtnKind.Tonal, Theme.Card);
             addBtn.Click += (s, e) =>
             {
-                var ans = MessageBox.Show("ייפתח החלון של Chrome עם דף ההתחברות של גוגל. מתחברים שם לחשבון הנוסף, והוא יתווסף לבד.\n\nלהמשיך?",
-                    Program.Name, MessageBoxButtons.OKCancel, MessageBoxIcon.Information, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
-                if (ans == DialogResult.OK) core.AddAccount();
+                if (AskDialog.Ask("הוספת חשבון גוגל", "ייפתח חלון של Chrome עם דף ההתחברות של גוגל. מתחברים שם לחשבון הנוסף, והוא יתווסף לבד.", "להמשיך", "ביטול", false))
+                    core.AddAccount();
             };
-            Put(c1, addBtn, 158, 66, 130, 32);
-            var removeBtn = new FlatBtn("הסרת חשבון", false);
-            removeBtn.Click += (s, e) =>
+            showBtn = new RoundBtn("הצגת החלון", BtnKind.Outline, Theme.Card);
+            showBtn.Click += (s, e) => { if (core.ChromeShown) core.HideChrome(); else core.ShowChrome(true); RefreshView(); };
+            gCard.Controls.Add(addBtn); gCard.Controls.Add(showBtn);
+            Controls.Add(gCard);
+
+            // כרטיס הנגן
+            pCard.Width = CW;
+            Put(pCard, new RText("הנגן", Theme.F(12.5f, true), Theme.Text, Theme.Card), P(20), P(14), P(200), P(28));
+            pPill.SetBounds(P(18), P(15), P(140), P(28)); pCard.Controls.Add(pPill);
+            pDetail = new RText("", Theme.F(9.5f, false), Theme.Sub, Theme.Card);
+            Put(pCard, pDetail, P(20), P(44), CW - P(40), P(22));
+            Controls.Add(pCard);
+
+            // הכרטיס התחתון: פעילות אחרונה, או הגדרות נוספות
+            bCard.Width = CW;
+            int ih = P(186) - P(20);
+            foreach (var pg in new[] { logPage, setPage })
             {
-                var menu = new ContextMenuStrip { RightToLeft = RightToLeft.Yes, Font = Theme.F(10, false) };
-                foreach (var a in core.Accounts)
-                {
-                    var acc = a;
-                    var it = menu.Items.Add(acc.Label, null, (s2, e2) =>
-                    {
-                        var ok = MessageBox.Show("להסיר את " + acc.Label + " מ" + Program.Name + "?\n\n(החשבון לא מתנתק מגוגל.)", Program.Name, MessageBoxButtons.YesNo,
-                            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
-                        if (ok == DialogResult.Yes) core.RemoveAccount(acc.Index);
-                    });
-                    it.Enabled = acc.Index > 0 || core.Accounts.Count > 1;
-                }
-                menu.Show(removeBtn, new Point(0, removeBtn.Height));
-            };
-            Put(c1, removeBtn, 296, 66, 122, 32);
-            Controls.Add(c1);
+                pg.BackColor = Theme.Card;
+                pg.SetBounds(P(16), P(10), CW - P(32), ih);
+                bCard.Controls.Add(pg);
+            }
+            int pw = CW - P(32);
+            Put(logPage, new RText("פעילות אחרונה", Theme.F(11, true), Theme.Text, Theme.Card), P(4), P(4), P(250), P(26));
+            Put(logPage, logBox, 0, P(36), pw, ih - P(38));
 
-            // כרטיס נגן
-            var c2 = new CardPanel { Location = new Point(16, 196), Size = new Size(438, 104) };
-            Put(c2, pDot, 20, 21, 12, 12);
-            Put(c2, pLabel, 40, 12, 380, 28);
-            Put(c2, new RText("הנגן:", Theme.F(10, false), Theme.Text), 20, 56, 46, 28);
+            Put(setPage, new RText("הגדרות נוספות", Theme.F(11, true), Theme.Text, Theme.Card), P(4), P(4), P(250), P(26));
+            autoStart = new ToggleRow("הפעלה עם הדלקת המחשב", null);
+            Put(setPage, autoStart, P(4), P(34), pw - P(4), P(38));
+            askBoot = new ToggleRow("לשאול לפני ההפעלה", "בהדלקת המחשב תופיע שאלה אם להפעיל את התוכנה");
+            Put(setPage, askBoot, P(4), P(74), pw - P(4), P(46));
+            Put(setPage, new RText("הנגן:", Theme.F(10.5f, false), Theme.Text, Theme.Card), P(4), P(126), P(52), P(32));
             deviceBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            deviceBox.Font = Theme.F(10, false);
             deviceBox.SelectedIndexChanged += (s, e) => DeviceChosen();
-            Put(c2, deviceBox, 70, 57, 240, 28);
-            var refresh = new FlatBtn("רענון", false);
-            refresh.Click += (s, e) => { LoadDevices(); core.Reconnect(); };
-            Put(c2, refresh, 322, 54, 96, 32);
-            Controls.Add(c2);
+            Put(setPage, deviceBox, P(60), P(128), P(220), P(30));
+            refreshBtn = new RoundBtn("רענון", BtnKind.Outline, Theme.Card);
+            refreshBtn.SetBounds(0, P(125), P(96), P(36));
+            refreshBtn.Click += (s, e) => { LoadDevices(); core.Reconnect(); };
+            setPage.Controls.Add(refreshBtn);
+            setPage.Visible = false;
 
-            // כרטיס פעילות
-            var c3 = new CardPanel { Location = new Point(16, 310), Size = new Size(438, 210) };
-            Put(c3, new RText("פעילות אחרונה", Theme.F(9.5f, true), Theme.Sub), 20, 10, 400, 22);
-            logBox.BorderStyle = BorderStyle.None;
-            logBox.ForeColor = Theme.Text; logBox.BackColor = Theme.Card;
-            logBox.Font = Theme.F(9, false);
-            logBox.IntegralHeight = false;
-            Put(c3, logBox, 16, 34, 406, 166);
-            Controls.Add(c3);
+            autoStart.Changed += () => { AutoStart.Set(autoStart.Checked); askBoot.Enabled = autoStart.Checked; };
+            askBoot.Changed += () => { core.St.AskOnBoot = askBoot.Checked; core.SaveState(); };
+            askBoot.Checked = core.St.AskOnBoot;
+            SyncAutoStart();
+            Controls.Add(bCard);
 
-            autoStart.Text = "להפעיל את " + Program.Name + " אוטומטית עם Windows";
-            autoStart.AutoSize = true;
-            autoStart.Location = new Point(20, 532);
-            autoStart.ForeColor = Theme.Text; autoStart.BackColor = Theme.Bg;
-            autoStart.Checked = AutoStart.IsOn();
-            autoStart.CheckedChanged += (s, e) => { if (!syncing) AutoStart.Set(autoStart.Checked); };
-            Controls.Add(autoStart);
+            // שורה תחתונה: מעבר להגדרות, ומספר הגרסה
+            moreBtn = new RoundBtn("הגדרות נוספות", BtnKind.Link, Theme.Bg);
+            moreBtn.Click += (s, e) => ToggleSettings();
+            Controls.Add(moreBtn);
+            verText = new RText("גרסה " + Program.Version, Theme.F(9, false), Theme.Gray, Theme.Bg);
+            Controls.Add(verText);
+
+            Relayout(1);
             ResumeLayout(false);
-            PerformLayout();
-
             LoadDevices();
             RefreshView();
         }
 
-        static void Put(Control parent, Control c, int right, int y, int w, int h)
+        void ToggleSettings()
         {
-            c.SetBounds(parent.Width - right - w, y, w, h);
-            parent.Controls.Add(c);
+            showSettings = !showSettings;
+            if (showSettings) { LoadDevices(); SyncAutoStart(); askBoot.Checked = core.St.AskOnBoot; }
+            setPage.Visible = showSettings;
+            logPage.Visible = !showSettings;
+            moreBtn.Text = showSettings ? "חזרה לפעילות" : "הגדרות נוספות";
+        }
+
+        /// <summary>מסדר את הכרטיסים לפי מספר החשבונות.</summary>
+        void Relayout(int n)
+        {
+            n = Math.Max(1, n);
+            int accH = n * AccountsView.RowH;
+            int y = P(82);
+            int by = P(72) + accH + P(10);
+            int gh = by + P(40) + P(18);
+            gCard.SetBounds(P(M), y, CW, gh);
+            accView.SetBounds(P(18), P(72), CW - P(36), accH);
+            int aw = addBtn.PreferredWidth(P(140)), sw = showBtn.PreferredWidth(P(130));
+            addBtn.SetBounds(CW - P(18) - aw, by, aw, P(40));
+            showBtn.SetBounds(CW - P(18) - aw - P(10) - sw, by, sw, P(40));
+            y += gh + P(10);
+            pCard.SetBounds(P(M), y, CW, P(86));
+            y += P(86) + P(10);
+            bCard.SetBounds(P(M), y, CW, P(186));
+            y += P(186) + P(6);
+            moreBtn.SetBounds(P(M - 6), y, P(160), P(36));
+            verText.SetBounds(P(W) - P(M) - P(120), y, P(110), P(36));
+            y += P(36) + P(10);
+            ClientSize = new Size(P(W), y);
+        }
+
+        void AskRemove(Account acc)
+        {
+            if (AskDialog.Ask("להסיר את החשבון?", acc.Label + " יוסר מ" + Program.Name + ". החשבון עצמו לא מתנתק מגוגל.", "הסרה", "ביטול", false))
+                core.RemoveAccount(acc.Index);
         }
 
         void LoadDevices()
@@ -2720,20 +3165,24 @@ namespace BTChat
         public void RefreshView()
         {
             if (IsDisposed) return;
-            gDot.Color = core.GOk ? Theme.Green : Theme.Amber;
-            gLabel.Text = core.GStatus;
             var accs = core.Accounts;
-            var parts = new List<string>();
-            foreach (var a in accs) parts.Add((a.Ok ? "✓ " : "· ") + a.Label);
-            accLabel.Text = string.Join("    ", parts.ToArray());
-            if (showBtn != null) showBtn.Text = core.ChromeShown ? "הסתרת החלון" : "הצגת החלון";
-            if (core.Connected) { pDot.Color = Theme.Green; pLabel.Text = "מחובר לנגן: " + core.PeerName; }
-            else { pDot.Color = Theme.Amber; pLabel.Text = core.Searching.Length > 0 ? core.Searching : "ממתין לנגן…"; }
+            if (accs.Count != lastAccCount) { lastAccCount = accs.Count; Relayout(accs.Count); }
+            accView.SetAccounts(accs);
+            gPill.Set(core.GOk ? "מחובר" : "לא מחובר", core.GOk ? Theme.Green : Theme.Amber);
+            gDetail.Text = core.GOk ? (accs.Count > 1 ? "החשבונות שמחוברים לתוכנה" : "החשבון שמחובר לתוכנה") : core.GStatus;
+            showBtn.Text = core.ChromeShown ? "הסתרת החלון" : "הצגת החלון";
+            if (core.Connected) { pPill.Set("מחובר", Theme.Green); pDetail.Text = "מחובר לנגן: " + core.PeerName; }
+            else { pPill.Set("ממתין", Theme.Amber); pDetail.Text = core.Searching.Length > 0 ? core.Searching : "ממתין לנגן — צריך שהבלוטות' בנגן יהיה דלוק"; }
             var lines = core.LogLines;
-            logBox.BeginUpdate();
-            logBox.Items.Clear();
-            foreach (var l in lines) logBox.Items.Add(l);
-            logBox.EndUpdate();
+            string top = lines.Count > 0 ? lines[0] : "";
+            if (lines.Count != lastLogCount || top != lastLogTop)
+            {
+                lastLogCount = lines.Count; lastLogTop = top;
+                logBox.BeginUpdate();
+                logBox.Items.Clear();
+                foreach (var l in lines) logBox.Items.Add(l);
+                logBox.EndUpdate();
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -2844,11 +3293,10 @@ namespace BTChat
 
             if (!core.St.AutoStartDone && !Program.TestMode)
             {
-                var ans = MessageBox.Show(
-                    "להפעיל את " + Program.Name + " אוטומטית עם כל הדלקה של המחשב?\n\nכך הנגן יקבל הודעות בלי שצריך לפתוח את התוכנה כל פעם. אפשר לשנות את זה בכל זמן בחלון התוכנה.",
-                    Program.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1,
-                    MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
-                AutoStart.Set(ans == DialogResult.Yes);
+                bool yes = AskDialog.Ask("להפעיל עם הדלקת המחשב?",
+                    "כך הנגן יקבל הודעות בלי לפתוח את התוכנה בכל פעם. בהדלקת המחשב תופיע שאלה קצרה אם להפעיל. אפשר לשנות את זה בכל זמן ב\"הגדרות נוספות\".",
+                    "כן, להפעיל", "לא", false);
+                AutoStart.Set(yes);
                 core.St.AutoStartDone = true;
                 core.SaveState();
                 form.SyncAutoStart();
