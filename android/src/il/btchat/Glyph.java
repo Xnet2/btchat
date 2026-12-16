@@ -13,7 +13,8 @@ final class Glyph extends View {
             IMAGE = 8, MORE = 9, THREAD = 10, EMOJI = 11, COPY = 12, BT = 13, PERSON = 14, GROUP = 15,
             REFRESH = 16, CHEVRON = 17, MOON = 18, DONE_ALL = 19, ERROR = 20, CLOCK = 21,
             MENU = 22, HOME = 23, CHATS = 24, SPACES = 25, REPLY = 26, ADD_REACTION = 27, HOME_FILL = 28, CHATS_FILL = 29,
-            PLUS = 30, FORMAT = 31, EDIT = 32, DELETE = 33, QUOTE = 34, MIC = 35;
+            PLUS = 30, FORMAT = 31, EDIT = 32, DELETE = 33, QUOTE = 34, MIC = 35,
+            PLAY = 36, PAUSE = 37, SAVE = 38, INFO = 39, LINK = 40;
     private int kind;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int color;
@@ -98,6 +99,50 @@ final class Glyph extends View {
                 p.setStyle(Paint.Style.STROKE);
                 cv.drawArc(new RectF(cx - s * 0.27f, cy - s * 0.2f, cx + s * 0.27f, cy + s * 0.24f), 0, 180, false, p);
                 cv.drawLine(cx, cy + s * 0.24f, cx, cy + s * 0.38f, p);
+                break;
+            }
+            case PLAY: {   // משולש מלא (ניגון) — תמיד פונה ימינה, כמו בכל נגן
+                p.setStyle(Paint.Style.FILL);
+                Path t = new Path();
+                t.moveTo(cx - s * 0.22f, cy - s * 0.32f);
+                t.lineTo(cx + s * 0.34f, cy);
+                t.lineTo(cx - s * 0.22f, cy + s * 0.32f);
+                t.close();
+                cv.drawPath(t, p);
+                break;
+            }
+            case PAUSE: {
+                p.setStyle(Paint.Style.FILL);
+                cv.drawRoundRect(new RectF(cx - s * 0.26f, cy - s * 0.3f, cx - s * 0.08f, cy + s * 0.3f), s * 0.04f, s * 0.04f, p);
+                cv.drawRoundRect(new RectF(cx + s * 0.08f, cy - s * 0.3f, cx + s * 0.26f, cy + s * 0.3f), s * 0.04f, s * 0.04f, p);
+                break;
+            }
+            case SAVE: {   // סימנייה (שמירה)
+                Path b = new Path();
+                b.moveTo(cx - s * 0.24f, cy - s * 0.36f);
+                b.lineTo(cx + s * 0.24f, cy - s * 0.36f);
+                b.lineTo(cx + s * 0.24f, cy + s * 0.38f);
+                b.lineTo(cx, cy + s * 0.18f);
+                b.lineTo(cx - s * 0.24f, cy + s * 0.38f);
+                b.close();
+                cv.drawPath(b, p);
+                break;
+            }
+            case INFO: {   // עיגול עם i
+                cv.drawCircle(cx, cy, s * 0.38f, p);
+                cv.drawLine(cx, cy - s * 0.04f, cx, cy + s * 0.2f, p);
+                p.setStyle(Paint.Style.FILL);
+                cv.drawCircle(cx, cy - s * 0.18f, s * 0.05f, p);
+                break;
+            }
+            case LINK: {   // שתי חוליות של שרשרת
+                cv.save();
+                cv.rotate(-45, cx, cy);
+                RectF a1 = new RectF(cx - s * 0.42f, cy - s * 0.14f, cx + s * 0.04f, cy + s * 0.14f);
+                RectF a2 = new RectF(cx - s * 0.04f, cy - s * 0.14f, cx + s * 0.42f, cy + s * 0.14f);
+                cv.drawRoundRect(a1, s * 0.14f, s * 0.14f, p);
+                cv.drawRoundRect(a2, s * 0.14f, s * 0.14f, p);
+                cv.restore();
                 break;
             }
             case CHECK: {

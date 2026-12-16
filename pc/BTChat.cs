@@ -32,7 +32,7 @@ namespace BTChat
     static class Program
     {
         public static readonly Guid ServiceUuid = new Guid("6f1c2a8e-3b7d-4e59-a1c4-9d8e7f6a5b32");
-        public const string Version = "1.16";
+        public const string Version = "1.17";
         public const string Name = "ביטיצ'אט";
         public static bool TestMode;
 
@@ -702,6 +702,14 @@ namespace BTChat
         public DateTime LoadingSince = DateTime.MinValue, LastFullWorld = DateTime.MinValue, LastBigPoll = DateTime.MinValue;
         public readonly Dictionary<string, long> SortSeen = new Dictionary<string, long>();
         public readonly Dictionary<string, string> RowSent = new Dictionary<string, string>();
+        /// <summary>ההודעה האחרונה שנראתה בכל צ'אט (מזהה + האם נמחקה) — לזיהוי מחיקות.</summary>
+        public readonly Dictionary<string, string> SnipSeen = new Dictionary<string, string>();
+
+        public static string SnipKey(ChatRow r)
+        {
+            if (r.Snippet == null) return "";
+            return Json.Str(r.Snippet, "id") + (Json.Bool(r.Snippet, "del", false) ? "#del" : "");
+        }
 
         public void Drop()
         {
@@ -725,7 +733,7 @@ namespace BTChat
 
     class ChatRow
     {
-        public string Gid, Name = "", Avatar = "";
+        public string Gid, Name = "", Avatar = "", Emoji = "";
         public bool Dm;
         public List<string> Users = new List<string>();
         public long Sort, LastRead, Unread;
@@ -736,6 +744,7 @@ namespace BTChat
         {
             var d = Json.New("g", Gid, "n", Name, "dm", Dm, "u", Users, "s", Sort, "lr", LastRead, "un", Unread);
             if (Avatar.Length > 0) d["av"] = Avatar;
+            if (Emoji.Length > 0) d["em"] = Emoji;
             if (Snippet != null) d["sn"] = Snippet;
             return d;
         }
@@ -836,6 +845,7 @@ namespace BTChat
                 string av = Pb.S(it, 16);
                 if (av.StartsWith("//")) av = "https:" + av;
                 row.Avatar = av;
+                row.Emoji = Pb.S(it, 18, 1, 1);                                   // אימוג'י שנבחר כתמונת המרחב
                 foreach (var u in Pb.A(it, 6, 1)) { string id = Pb.S(u, 1); if (id.Length > 0 && id != SelfId) row.Users.Add(id); }
                 if (row.Users.Count == 0)
                     foreach (var u in Pb.A(it, 20, 1)) { string id = Pb.S(u, 1); if (id.Length > 0 && id != SelfId) row.Users.Add(id); }
@@ -941,6 +951,11 @@ namespace BTChat
                 {
                     string ct = Pb.S(up, 4), tok = Pb.S(up, 1), nm = Pb.S(up, 3);
                     if (ct.StartsWith("image/") && tok.Length > 0) atts.Add(Json.New("k", tok, "ct", ct, "n", nm));
+                    else if (ct.StartsWith("video/") && tok.Length > 0)
+                    {
+                        // סרטון: נכנס עם התמונות (התמונה המקדימה מגיעה כמו תמונה), ו-v מסמן שאפשר לנגן אותו. 5 = [רוחב, גובה]
+                        atts.Add(Json.New("k", tok, "ct", ct, "n", nm, "v", 1, "w", Pb.L(up, 5, 1), "h", Pb.L(up, 5, 2)));
+                    }
                     else if (ct.StartsWith("audio/") && tok.Length > 0)
                     {
                         // הודעה קולית: שדה 18 = [משך {שניות, ננו}, גל קול (עוצמות)]
@@ -1126,6 +1141,16 @@ namespace BTChat
             Call("mark_group_readstate", WithHeader(Pb.M(1, Pb.GroupId(gid), 2, time)));
         }
 
+        /// <summary>פרטי מרחב: שם, אימוג'י, תיאור וכללים (מה שמופיע ב"פרטי המרחב" בגוגל צ'אט).</summary>
+        public Dictionary<string, object> GroupInfo(string gid)
+        {
+            var m = Call("get_group", WithHeader(Pb.M(1, Pb.GroupId(gid))));
+            var g = Pb.F(m, 1);
+            if (g == null) throw new GChatException(0, "לא התקבלו פרטי המרחב");
+            // 2 שם, 30 אימוג'י, 37 = [תיאור, כללים]
+            return Json.New("n", Pb.S(g, 2), "em", Pb.S(g, 30, 1, 1), "d", Pb.S(g, 37, 1), "r", Pb.S(g, 37, 2));
+        }
+
         /// <summary>מוריד קובץ מתוך הדף (עם העוגיות של החשבון) ומחזיר את הבתים.</summary>
         public byte[] Fetch(string url)
         {
@@ -1142,6 +1167,14 @@ namespace BTChat
         /// <summary>קובץ קול (או כל קובץ) כמו שהוא, בלי שינוי גודל.</summary>
         public byte[] Download(string token, string ctype)
         {
+            var ms = new MemoryStream();
+            DownloadTo(token, ctype, ms, 30L * 1024 * 1024);
+            return ms.ToArray();
+        }
+
+        /// <summary>מוריד קובץ מצורף לתוך out (עד max בתים). סרטונים נשמרים כך ישר לקובץ.</summary>
+        public void DownloadTo(string token, string ctype, Stream output, long max)
+        {
             // הקישור מפנה לשרת קבצים אחר, ומהדף עצמו הדפדפן חוסם את הקריאה (CORS).
             // לכן מורידים דרך Chrome עצמו (עם העוגיות של החשבון), בחלקים.
             string url = "https://chat.google.com/api/get_attachment_url?url_type=DOWNLOAD_URL&content_type=" + Uri.EscapeDataString(ctype) +
@@ -1153,20 +1186,21 @@ namespace BTChat
             var res = Json.Obj(r.ContainsKey("resource") ? r["resource"] : null);
             if (res == null || !Json.Bool(res, "success", false)) throw new GChatException((int)Json.Long(res, "httpStatusCode"), "ההורדה נכשלה");
             string h = Json.Str(res, "stream");
-            var ms = new MemoryStream();
+            long total = 0;
             try
             {
-                while (ms.Length < 30 * 1024 * 1024)
+                while (total < max)
                 {
-                    var c = cdp.Send("IO.read", Json.New("handle", h, "size", 262144), 30000);
+                    var c = cdp.Send("IO.read", Json.New("handle", h, "size", 1048576), 30000);
                     string data = Json.Str(c, "data");
                     byte[] b = Json.Bool(c, "base64Encoded", false) ? Convert.FromBase64String(data) : Encoding.GetEncoding(28591).GetBytes(data);
-                    ms.Write(b, 0, b.Length);
-                    if (Json.Bool(c, "eof", false)) break;
+                    output.Write(b, 0, b.Length);
+                    total += b.Length;
+                    if (Json.Bool(c, "eof", false)) return;
                 }
+                throw new GChatException(0, "הקובץ גדול מדי");
             }
             finally { try { cdp.Send("IO.close", Json.New("handle", h), 5000); } catch { } }
-            return ms.ToArray();
         }
 
         public byte[] Attachment(string token, string ctype)
@@ -1323,6 +1357,8 @@ namespace BTChat
 
         // עבודה מול גוגל: תור אחד, לפי הסדר
         readonly BlockingCollection<Action> jobs = new BlockingCollection<Action>();
+        // סרטונים: תור נפרד, כדי שהורדה ארוכה לא תעכב הודעות
+        readonly BlockingCollection<Action> videoQueue = new BlockingCollection<Action>();
         volatile bool pollQueued;
         DateTime lastPoll = DateTime.MinValue, lastActivity = DateTime.UtcNow;
         readonly HashSet<string> usersSent = new HashSet<string>();
@@ -1342,6 +1378,7 @@ namespace BTChat
             Spawn(LinkLoop, "link");
             Spawn(GoogleLoop, "google");
             Spawn(WorkLoop, "work");
+            Spawn(VideoLoop, "video");
             Log("התוכנה הופעלה");
         }
 
@@ -1349,6 +1386,7 @@ namespace BTChat
         {
             running = false;
             linkWake.Set(); googleWake.Set();
+            videoQueue.CompleteAdding();
             jobs.CompleteAdding();
             Drop(null);
             lock (stLock) St.Save();
@@ -1695,6 +1733,90 @@ namespace BTChat
             }
         }
 
+        void VideoLoop()
+        {
+            try
+            {
+                foreach (var job in videoQueue.GetConsumingEnumerable())
+                {
+                    if (!running) return;
+                    try { job(); }
+                    catch (Exception e) { try { Log("סרטון: " + e.Message); } catch { } }
+                }
+            }
+            catch { }
+        }
+
+        // ---------------- סרטונים: המחשב מוריד את הקובץ מגוגל (מהר), והנגן מבקש ממנו חלקים בבלוטות' לפי הצורך
+
+        const int VideoChunk = 64 * 1024;
+        const long VideoMax = 500L * 1024 * 1024;
+
+        static string VideoDir
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BTChat", "video"); }
+        }
+
+        static string VideoPath(string token)
+        {
+            using (var sha = System.Security.Cryptography.SHA1.Create())
+            {
+                var h = sha.ComputeHash(Encoding.UTF8.GetBytes(token));
+                return Path.Combine(VideoDir, BitConverter.ToString(h).Replace("-", "").ToLowerInvariant() + ".mp4");
+            }
+        }
+
+        /// <summary>הקובץ של הסרטון במחשב: מוריד אם עוד לא ירד (ושומר רק את האחרונים).</summary>
+        string EnsureVideo(Account a, string token, string ct)
+        {
+            string path = VideoPath(token);
+            if (File.Exists(path)) { try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch { } return path; }
+            Directory.CreateDirectory(VideoDir);
+            string tmp = path + ".part";
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write)) a.Gc.DownloadTo(token, ct.Length > 0 ? ct : "video/mp4", f, VideoMax);
+                File.Move(tmp, path);
+            }
+            catch { try { File.Delete(tmp); } catch { } throw; }
+            Log("סרטון ירד במחשב (" + (new FileInfo(path).Length / 1024) + "KB, " + sw.ElapsedMilliseconds / 1000.0 + " שניות)");
+            TrimVideos(path);
+            return path;
+        }
+
+        /// <summary>במחשב נשמרים עד 15 סרטונים ועד 1.5GB — הישנים נמחקים.</summary>
+        static void TrimVideos(string keep)
+        {
+            try
+            {
+                var files = new List<FileInfo>(new DirectoryInfo(VideoDir).GetFiles("*.mp4"));
+                files.Sort((x, y) => y.LastWriteTimeUtc.CompareTo(x.LastWriteTimeUtc));
+                long total = 0;
+                for (int i = 0; i < files.Count; i++)
+                {
+                    total += files[i].Length;
+                    if ((i >= 15 || total > 1536L * 1024 * 1024) && !string.Equals(files[i].FullName, keep, StringComparison.OrdinalIgnoreCase))
+                        try { files[i].Delete(); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        static byte[] ReadAt(string path, long off, int n)
+        {
+            using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                if (off < 0 || off >= f.Length) return new byte[0];
+                f.Position = off;
+                var b = new byte[(int)Math.Min(n, f.Length - off)];
+                int got = 0;
+                while (got < b.Length) { int r = f.Read(b, got, b.Length - got); if (r <= 0) break; got += r; }
+                if (got < b.Length) Array.Resize(ref b, got);
+                return b;
+            }
+        }
+
         // ---------------- סנכרון עם הנגן
 
         void QueueSync()
@@ -1759,6 +1881,7 @@ namespace BTChat
                     if (missed && Connected) try { SendRecent(a, r.Gid, 12, true); } catch (Exception e) { GoogleFailed(a, e); }
                 }
                 lock (a.SortSeen) { a.SortSeen.Clear(); foreach (var r in kv.Value) a.SortSeen[r.Gid] = r.Sort; }
+                lock (a.SnipSeen) { a.SnipSeen.Clear(); foreach (var r in kv.Value) a.SnipSeen[r.Gid] = Account.SnipKey(r); }
                 a.LastFullWorld = a.LastBigPoll = DateTime.UtcNow;
             }
             lastPoll = DateTime.UtcNow;
@@ -1785,6 +1908,7 @@ namespace BTChat
             var rows = a.Gc.World(big ? 40 : 10);
             if (big) a.LastBigPoll = DateTime.UtcNow;
             var changed = new List<ChatRow>();
+            var recheck = new List<ChatRow>();
             var upd = new List<object>();
             a.Gc.ResolveUsers(AllUsers(a, rows));
             SendUsers(a, rows, null);
@@ -1799,11 +1923,17 @@ namespace BTChat
                 long seen;
                 bool has;
                 lock (a.SortSeen) { has = a.SortSeen.TryGetValue(r.Gid, out seen); a.SortSeen[r.Gid] = r.Sort; }
+                string snip = Account.SnipKey(r), prevSnip;
+                bool hadSnip;
+                lock (a.SnipSeen) { hadSnip = a.SnipSeen.TryGetValue(r.Gid, out prevSnip); a.SnipSeen[r.Gid] = snip; }
                 if (has ? r.Sort > seen : (DateTime.UtcNow - a.LastFullWorld).TotalSeconds > 10) changed.Add(r);
+                // ההודעה האחרונה התחלפה או סומנה כמחוקה, בלי הודעה חדשה: מישהו מחק הודעה — הנגן צריך לעדכן
+                else if (hadSnip && prevSnip.Length > 0 && prevSnip != snip) recheck.Add(r);
             }
             if (changed.Count > 0) lastActivity = DateTime.UtcNow;
             if (upd.Count > 0) SendLine(Json.Ser(Json.New("t", "chats", "items", upd)));
             foreach (var r in changed) if (Connected) SendRecent(a, r.Gid, 6, true);
+            foreach (var r in recheck) if (Connected) SendRecent(a, r.Gid, 6, false);
         }
 
         IEnumerable<string> AllUsers(Account a, List<ChatRow> rows)
@@ -1917,6 +2047,20 @@ namespace BTChat
                 if (GOk) QueueSync();
                 return;
             }
+            if (t == "url")
+            {
+                // לחיצה על קישור בנגן ("פתיחה במחשב"): נפתח בדפדפן של המחשב. רק http/https.
+                string u = Json.Str(d, "u").Trim();
+                bool ok = (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    && u.Length < 2048 && u.IndexOfAny(new[] { '"', '\r', '\n', ' ' }) < 0 && Uri.IsWellFormedUriString(u, UriKind.Absolute);
+                if (ok)
+                {
+                    try { Process.Start(new ProcessStartInfo(u) { UseShellExecute = true }); Log("נפתח קישור מהנגן"); }
+                    catch { ok = false; }
+                }
+                SendLine(Json.Ser(Json.New("t", "url", "u", u, "ok", ok)));
+                return;
+            }
             string g = Json.Str(d, "g");
             string gid = "";
             Account acc = t == "av" ? Accounts.Find(x => x.Ok) : Route(g, out gid);
@@ -1931,6 +2075,8 @@ namespace BTChat
                 if (t == "dm") SendLine(Json.Ser(Json.New("t", "dm", "u", Json.Str(d, "u"), "g", "", "err", err)));
                 if (t == "edit" || t == "del") SendLine(Json.Ser(Json.New("t", t == "edit" ? "edited" : "deleted", "g", g, "id", Json.Str(d, "id"), "ok", false, "err", err)));
                 if (t == "open" || t == "older") SendLine(Json.Ser(Json.New("t", "msgs", "g", g, "items", new object[0], "err", err, t == "older" ? "older" : "open", true)));
+                if (t == "info") SendLine(Json.Ser(Json.New("t", "info", "g", g, "err", err)));
+                if (t == "vid" || t == "vr") SendLine(Json.Ser(Json.New("t", t == "vid" ? "vinfo" : "vd", "id", Json.Str(d, "id"), "i", Json.Long(d, "i"), "off", Json.Long(d, "off"), "err", err)));
                 return;
             }
             var a = acc;
@@ -1943,6 +2089,47 @@ namespace BTChat
                     {
                         long before = Json.Long(d, "before");
                         Job(a, () => { bool more; var m = a.Gc.Messages(gid, 15, before, out more); SendMsgs(a, gid, m, Json.New("older", true, "more", more)); });
+                        break;
+                    }
+                case "chk":
+                    // צ'אט פתוח בנגן: בדיקה קלה מדי פעם, כדי שהודעות שנמחקו ייעלמו גם בנגן
+                    Job(a, () => { bool more; var m = a.Gc.Messages(gid, 8, 0, out more); SendMsgs(a, gid, m, Json.New("chk", true, "live", false)); });
+                    break;
+                case "info":
+                    jobs.Add(() =>
+                    {
+                        var r = Json.New("t", "info", "g", Comp(a, gid));
+                        try { foreach (var kv in a.Gc.GroupInfo(gid)) r[kv.Key] = kv.Value; }
+                        catch (Exception e) { r["err"] = e.Message; if (e is CdpException) GoogleFailed(a, e); }
+                        SendLine(Json.Ser(r));
+                    });
+                    break;
+                case "vid":
+                case "vr":
+                    {
+                        // vid: להכין את הסרטון (המחשב מוריד אותו) ולהחזיר את הגודל. vr: חלק מהסרטון (off, n).
+                        string id = Json.Str(d, "id"), k = Json.Str(d, "k"), ct = Json.Str(d, "ct");
+                        int idx = (int)Json.Long(d, "i");
+                        long off = Json.Long(d, "off");
+                        int n = (int)Math.Max(1, Math.Min(Json.Long(d, "n") > 0 ? Json.Long(d, "n") : VideoChunk, 256 * 1024));
+                        bool info = t == "vid";
+                        videoQueue.Add(() =>
+                        {
+                            var r = Json.New("t", info ? "vinfo" : "vd", "id", id, "i", idx);
+                            try
+                            {
+                                string path = EnsureVideo(a, k, ct);
+                                if (info) r["size"] = new FileInfo(path).Length;
+                                else { r["off"] = off; r["data"] = Convert.ToBase64String(ReadAt(path, off, n)); }
+                            }
+                            catch (Exception e)
+                            {
+                                r["err"] = e.Message;
+                                if (!info) r["off"] = off;
+                                if (e is CdpException) jobs.Add(() => GoogleFailed(a, e));
+                            }
+                            SendLine(Json.Ser(r));
+                        });
                         break;
                     }
                 case "send":
@@ -2085,7 +2272,9 @@ namespace BTChat
                             try
                             {
                                 var raw = a.Gc.Attachment(k, ct);
-                                var jpg = ImageTools.ToJpeg(raw, 720, 72, false);
+                                // סרטון: גוגל מחזירה תמונה מקדימה (פריים מהסרטון). מספיקה קטנה יותר.
+                                bool vid = ct.StartsWith("video/");
+                                var jpg = ImageTools.ToJpeg(raw, vid ? 480 : 720, vid ? 70 : 72, false);
                                 SendLine(Json.Ser(Json.New("t", "img", "id", id, "i", idx, "data", Convert.ToBase64String(jpg))));
                             }
                             catch (Exception e)
@@ -2312,7 +2501,40 @@ namespace BTChat
                 a.LastFullWorld = DateTime.UtcNow.AddMinutes(-1);
                 lock (a.SortSeen) { var keys = new List<string>(a.SortSeen.Keys); if (keys.Count > 0) a.SortSeen[keys[0]] -= 1; }
                 c.Poll();
-                sb.AppendLine("poll ms: " + sw.ElapsedMilliseconds);
+                sb.AppendLine("poll ms: " + sw.ElapsedMilliseconds); sw.Restart();
+                c.HandleLine(Json.Ser(Json.New("t", "info", "g", g))); drain();
+                sb.AppendLine("info ms: " + sw.ElapsedMilliseconds); sw.Restart();
+                c.HandleLine(Json.Ser(Json.New("t", "chk", "g", g))); drain();
+                sb.AppendLine("chk ms: " + sw.ElapsedMilliseconds); sw.Restart();
+                // סרטון: מחפשים הודעה עם סרטון (בצ'אט הזה, ואם אין — בצ'אטים האחרים) ומבקשים אותו כמו הנגן
+                Dictionary<string, object> vatt = null;
+                string vid = "";
+                foreach (var r in a.Gc.World(40))
+                {
+                    bool more;
+                    foreach (var m in a.Gc.Messages(r.Gid, 30, 0, out more))
+                    {
+                        var atts = m.ContainsKey("a") ? m["a"] as List<object> : null;
+                        if (atts == null) continue;
+                        foreach (var x in atts) { var o = Json.Obj(x); if (o != null && Json.Long(o, "v") == 1) { vatt = o; vid = Json.Str(m, "id"); break; } }
+                        if (vatt != null) break;
+                    }
+                    if (vatt != null) { sb.AppendLine("video found, w=" + Json.Long(vatt, "w") + " h=" + Json.Long(vatt, "h")); break; }
+                }
+                if (vatt != null)
+                {
+                    Action vdrain = () => { Action j; while (c.videoQueue.TryTake(out j)) { try { j(); } catch (Exception e) { sb.AppendLine("VIDEO ERROR: " + e.Message); } } };
+                    string k = Json.Str(vatt, "k"), ct = Json.Str(vatt, "ct");
+                    c.HandleLine(Json.Ser(Json.New("t", "img", "g", g, "id", vid, "i", 0, "k", k, "ct", ct))); drain();
+                    sb.AppendLine("thumb ms: " + sw.ElapsedMilliseconds); sw.Restart();
+                    try { File.Delete(VideoPath(k)); } catch { }
+                    c.HandleLine(Json.Ser(Json.New("t", "vid", "g", g, "id", vid, "i", 0, "k", k, "ct", ct))); vdrain();
+                    sb.AppendLine("vid (download) ms: " + sw.ElapsedMilliseconds); sw.Restart();
+                    c.HandleLine(Json.Ser(Json.New("t", "vr", "g", g, "id", vid, "i", 0, "k", k, "ct", ct, "off", 0, "n", 65536))); vdrain();
+                    c.HandleLine(Json.Ser(Json.New("t", "vr", "g", g, "id", vid, "i", 0, "k", k, "ct", ct, "off", 65536, "n", 65536))); vdrain();
+                    sb.AppendLine("vr x2 (cached) ms: " + sw.ElapsedMilliseconds);
+                }
+                else sb.AppendLine("no video found");
             }
             catch (Exception e) { sb.AppendLine("ERROR: " + e); }
             var lines = Encoding.UTF8.GetString(cap.ToArray()).Split('\n');
@@ -2332,6 +2554,12 @@ namespace BTChat
                 }
                 if (t == "chats" && items != null && items.Length > 0) extra = " g0=" + Json.Str(Json.Obj(items[0]), "g").Split('|')[0].Length + "ch-key full=" + Json.Bool(d, "full", false);
                 if (t == "status") extra = " accounts=" + ((d["accounts"] as object[]) ?? new object[0]).Length;
+                if (t == "chats" && items != null) { int em = 0; foreach (var x in items) if (Json.Str(Json.Obj(x), "em").Length > 0) em++; extra += " withEmoji=" + em; }
+                if (t == "msgs" && items != null) { int v = 0; foreach (var x in items) { var o = Json.Obj(x); var at = o.ContainsKey("a") ? o["a"] as object[] : null; if (at != null) foreach (var y in at) if (Json.Long(Json.Obj(y), "v") == 1) v++; } extra += " videos=" + v + (d.ContainsKey("chk") ? " chk" : ""); }
+                if (t == "info") extra = " name=" + Json.Str(d, "n").Length + "ch emoji=" + (Json.Str(d, "em").Length > 0) + " desc=" + Json.Str(d, "d").Length + "ch rules=" + Json.Str(d, "r").Length + "ch err=" + Json.Str(d, "err");
+                if (t == "img") extra = " jpg=" + (Json.Str(d, "data").Length * 3 / 4) + "B err=" + Json.Str(d, "err");
+                if (t == "vinfo") extra = " size=" + Json.Long(d, "size") + " err=" + Json.Str(d, "err");
+                if (t == "vd") extra = " off=" + Json.Long(d, "off") + " bytes=" + (Json.Str(d, "data").Length * 3 / 4) + " err=" + Json.Str(d, "err");
                 sb.AppendLine("  " + t + " items=" + (items != null ? items.Length : 0) + " len=" + l.Length +
                     (d.ContainsKey("open") ? " open" : "") + (d.ContainsKey("older") ? " older" : "") + (d.ContainsKey("live") ? " live=" + Json.Str(d, "live") : "") + extra);
             }

@@ -111,6 +111,11 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
         subView.setEllipsize(TextUtils.TruncateAt.END);
         tcol.addView(subView);
         bar.addView(tcol, Th.lp(0, -2, 1));
+        if (thread == null) {
+            // לחיצה על השם או על התמונה של מרחב: התיאור והכללים שלו
+            tcol.setOnClickListener(v -> roomInfo());
+            if (headAv != null) headAv.setOnClickListener(v -> roomInfo());
+        }
         bell = Th.iconButton(this, Glyph.MORE, Th.SUB, v -> chatMenu());
         bar.addView(bell);
         root.addView(bar);
@@ -503,8 +508,8 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
             subView.setVisibility(View.VISIBLE);
         } else {
             titleView.setText(name);
-            if (headAv != null && chat != null) headAv.set(name, st.chatAvatar(chat), !chat.dm);
-            String sub = chat == null || chat.dm ? "" : "מרחב";
+            if (headAv != null && chat != null) headAv.set(name, st.chatAvatar(chat), !chat.dm, chat.dm ? "" : chat.em);
+            String sub = chat == null || chat.dm ? "" : "מרחב · לפרטים ולכללים";
             subView.setText(sub);
             subView.setVisibility(sub.length() > 0 ? View.VISIBLE : View.GONE);
         }
@@ -517,10 +522,90 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
         Toast.makeText(this, muted ? "ההתראות מהצ'אט הזה הושתקו" : "ההתראות מהצ'אט הזה פעילות", Toast.LENGTH_SHORT).show();
     }
 
-    /** התפריט שבפינה: השתקה וטעינה מחדש. */
+    /** פרטי המרחב: התיאור והכללים (מה שמופיע בגוגל צ'אט ב"פרטי המרחב"). נשמרים בנגן לצפייה בלי חיבור. */
+    private void roomInfo() {
+        Store st = Store.get(this);
+        Chat c = st.chat(gid);
+        if (c == null || c.dm) return;
+        Sheet s = Sheet.create(this, null);
+        LinearLayout box = Th.col(this);
+        boolean asked = LinkService.connected() && LinkService.requestInfo(gid);
+        fillRoomInfo(box, c, asked ? "loading" : null);
+        s.view(box);
+        if (asked) LinkService.infoCallback = (g, err) -> {
+            if (!g.equals(gid)) return;
+            Chat cc = Store.get(this).chat(gid);
+            if (cc != null) { box.removeAllViews(); fillRoomInfo(box, cc, err != null && err.length() > 0 ? err : null); }
+        };
+        s.show();
+    }
+
+    private void fillRoomInfo(LinearLayout box, Chat c, String state) {
+        Store st = Store.get(this);
+        String name = st.title(c);
+        LinearLayout head = Th.row(this);
+        head.setPadding(Th.dp(this, 24), 0, Th.dp(this, 24), Th.dp(this, 12));
+        AvatarView av = new AvatarView(this);
+        av.set(name, st.chatAvatar(c), true, c.em);
+        head.addView(av, Th.lp(Th.dp(this, 56), Th.dp(this, 56)));
+        TextView nt = Th.text(this, name, 20, Th.TEXT, false);
+        nt.setPadding(Th.dp(this, 16), 0, Th.dp(this, 16), 0);
+        head.addView(nt, Th.lp(0, -2, 1));
+        box.addView(head);
+        boolean loading = "loading".equals(state);
+        boolean offline = !loading && !LinkService.connected();
+        infoSection(box, "תיאור", c.desc, loading ? "טוען מהמחשב…" : offline ? "לא נטען (הנגן לא מחובר למחשב)" : "אין תיאור למרחב הזה");
+        infoSection(box, "כללי המרחב", c.rules, loading ? "טוען מהמחשב…" : offline ? "לא נטען (הנגן לא מחובר למחשב)" : "לא נקבעו כללים למרחב הזה");
+        if (state != null && !loading) {
+            TextView e = Th.text(this, "לא ניתן לעדכן מהמחשב: " + state, 13, Th.RED, false);
+            e.setPadding(Th.dp(this, 24), Th.dp(this, 4), Th.dp(this, 24), Th.dp(this, 8));
+            box.addView(e);
+        } else if (!LinkService.connected() && (c.desc.length() > 0 || c.rules.length() > 0)) {
+            TextView e = Th.text(this, "מוצג מהשמירה בנגן (הנגן לא מחובר למחשב)", 12.5f, Th.HINT, false);
+            e.setPadding(Th.dp(this, 24), Th.dp(this, 4), Th.dp(this, 24), Th.dp(this, 8));
+            box.addView(e);
+        }
+    }
+
+    private void infoSection(LinearLayout box, String title, String body, String emptyText) {
+        TextView t = Th.text(this, title, 14, Th.PRIMARY, true);
+        t.setPadding(Th.dp(this, 24), Th.dp(this, 10), Th.dp(this, 24), Th.dp(this, 4));
+        box.addView(t);
+        boolean has = body != null && body.trim().length() > 0;
+        TextView b = Th.text(this, has ? body.trim() : emptyText, 15, has ? Th.TEXT : Th.HINT, false);
+        Th.autoDir(b);
+        b.setLineSpacing(0, 1.18f);
+        b.setPadding(Th.dp(this, 24), 0, Th.dp(this, 24), Th.dp(this, 8));
+        if (has) {
+            b.setLinkTextColor(Th.LINK);
+            b.setText(Links.apply(body.trim()));
+            Links.clickable(b, this::linkMenu);
+        }
+        box.addView(b, Th.lp(-1, -2));
+    }
+
+    /** לחיצה על קישור: בנגן אין אינטרנט, אז אפשר לפתוח אותו בדפדפן של המחשב (או בנגן, אם יש בו דפדפן). */
+    private void linkMenu(String url) {
+        Sheet s = Sheet.create(this, url.length() > 60 ? url.substring(0, 57) + "…" : url);
+        android.content.Intent view = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
+        s.item(Glyph.LINK, "פתיחה בדפדפן במחשב", () -> {
+            if (!LinkService.openUrlOnPc(url)) Toast.makeText(this, "הנגן לא מחובר למחשב", Toast.LENGTH_SHORT).show();
+        });
+        if (view.resolveActivity(getPackageManager()) != null)
+            s.item(Glyph.LINK, "פתיחה בנגן", () -> { try { startActivity(view); } catch (Exception e) { Toast.makeText(this, "לא ניתן לפתוח בנגן", Toast.LENGTH_SHORT).show(); } });
+        s.item(Glyph.COPY, "העתקת הקישור", () -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("link", url));
+            Toast.makeText(this, "הקישור הועתק", Toast.LENGTH_SHORT).show();
+        });
+        s.show();
+    }
+
+    /** התפריט שבפינה: פרטי המרחב, השתקה וטעינה מחדש. */
     private void chatMenu() {
         boolean muted = Prefs.muted(this, gid);
         Sheet s = Sheet.create(this, null);
+        if (chat != null && !chat.dm) s.item(Glyph.INFO, "פרטי המרחב והכללים", this::roomInfo);
         s.item(muted ? Glyph.BELL : Glyph.BELL_OFF, muted ? "ביטול ההשתקה" : "השתקת ההתראות", this::toggleMute);
         s.item(Glyph.REFRESH, "רענון ההודעות", () -> {
             if (LinkService.connected()) { opening = true; LinkService.open(gid); adapter.notifyDataSetChanged(); }
@@ -560,11 +645,25 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
         onLinkChanged();
         if (LinkService.connected()) { opening = true; LinkService.open(gid); }
         markReadSoon();
+        h.removeCallbacks(checkTick);
+        h.postDelayed(checkTick, CHECK_EVERY);
     }
+
+    // כל עוד הצ'אט פתוח: בדיקה קלה מדי פעם, כדי שהודעות שנמחקו בגוגל צ'אט ייעלמו גם כאן
+    private static final long CHECK_EVERY = 45000;
+    private final Runnable checkTick = new Runnable() {
+        @Override
+        public void run() {
+            if (gid.equals(visibleGid) && LinkService.connected() && !opening && !loadingOlder) LinkService.check(gid);
+            h.postDelayed(this, CHECK_EVERY);
+        }
+    };
 
     @Override
     protected void onPause() {
         super.onPause();
+        h.removeCallbacks(checkTick);
+        if (LinkService.infoCallback != null) LinkService.infoCallback = null;
         if (gid != null && gid.equals(visibleGid)) visibleGid = null;
         if (Store.listener == this) Store.listener = null;
         if (LinkService.listener == this) LinkService.listener = null;
@@ -842,6 +941,11 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
         if (real && thread == null && chat != null && !chat.dm)
             s.item(Glyph.THREAD, "הוספת תשובה לשרשור", () -> openThread(m));
         if (real) s.item(Glyph.REPLY, "ציטוט בתשובה", () -> setQuote(m));
+        if (real && m.images() > 0) {
+            boolean vid = m.hasVideo();
+            String label = m.images() > 1 ? "שמירה ב\"שמורים\"" : vid ? "שמירת הסרטון (לצפייה בלי חיבור)" : "שמירת התמונה (לצפייה בלי חיבור)";
+            s.item(Glyph.SAVE, label, () -> { for (int i = 0; i < m.images(); i++) Saved.save(this, m, i, chatTitle()); });
+        }
         if (m.text.length() > 0) s.item(Glyph.COPY, "העתקת הטקסט", () -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("message", m.text));
@@ -950,17 +1054,13 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
 
     private void showImage(Msg m, int i) {
         java.io.File f = Pics.imageFile(this, m.id, i);
-        Bitmap b = android.graphics.BitmapFactory.decodeFile(f.getPath());
-        if (b == null) return;
-        Dialog d = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
-        ImageView iv = new ImageView(this);
-        iv.setImageBitmap(b);
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        iv.setBackgroundColor(0xFF000000);
-        iv.setOnClickListener(v -> d.dismiss());
-        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        d.setContentView(iv);
-        d.show();
+        if (!f.exists()) return;
+        Viewer.image(this, f, new Viewer.Action(Glyph.SAVE, "שמירה", 0xFFFFFFFF, () -> Saved.save(this, m, i, chatTitle())));
+    }
+
+    private String chatTitle() {
+        Chat c = Store.get(this).chat(gid);
+        return c != null ? Store.get(this).title(c) : "";
     }
 
     // ---------------------------------------------------------------- תצוגת הודעה
@@ -1049,6 +1149,8 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
             text.setLineSpacing(0, 1.12f);
             text.setMaxWidth(bubbleMax - Th.dp(getContext(), 24));
             if (android.os.Build.VERSION.SDK_INT >= 11) text.setTextIsSelectable(false);
+            text.setLinkTextColor(Th.LINK);
+            Links.clickable(text, ChatActivity.this::linkMenu);
             bubble.addView(text, Th.lp(-2, -2));
 
             note = Th.text(getContext(), "", 13.5f, Th.SUB, false);
@@ -1288,7 +1390,8 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
             String body = m.text;
             text.setVisibility(body.length() > 0 ? View.VISIBLE : View.GONE);
             text.setTypeface(android.graphics.Typeface.DEFAULT);
-            text.setText(Rich.render(body, m.f, Th.alpha(Th.TEXT, 0x18)));
+            text.setText(Links.apply(Rich.render(body, m.f, Th.alpha(Th.TEXT, 0x18))));
+            text.setLinkTextColor(m.me ? (Th.dark ? 0xFFD3E3FD : 0xFF0842A0) : Th.LINK);
             text.setTextSize(jumbo(body) ? 34 : 15.5f);   // רק אימוג'י (עד 3): גדול, כמו בגוגל צ'אט
             note.setVisibility(m.note.length() > 0 ? View.VISIBLE : View.GONE);
             note.setText(m.note);
@@ -1415,6 +1518,7 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
                 String key = m.id + "#" + i;
                 Bitmap b = Pics.image(getContext(), m.id, i, w);
                 LinearLayout.LayoutParams p;
+                if (m.isVideo(i)) { addVideo(m, i, b, w, key); continue; }
                 if (b != null) {
                     View iv = new View(getContext());
                     iv.setBackgroundDrawable(round(b));
@@ -1450,6 +1554,44 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
                 if (i > 0) p.topMargin = Th.dp(getContext(), 4);
                 images.addView(ph, p);
             }
+        }
+
+        /**
+         * סרטון: התמונה המקדימה (קטנה — נטענת לבד כשההודעה על המסך) עם כפתור ניגון.
+         * הסרטון עצמו מתחיל לרדת רק בלחיצה על ניגון.
+         */
+        void addVideo(Msg m, int i, Bitmap b, int w, String key) {
+            JSONObject at = m.a.optJSONObject(i);
+            int vw = at != null ? at.optInt("w") : 0, vh = at != null ? at.optInt("h") : 0;
+            float ratio = b != null ? b.getHeight() / (float) b.getWidth() : vw > 0 && vh > 0 ? vh / (float) vw : 0.5625f;
+            int hgt = Math.max(Th.dp(getContext(), 120), Math.min((int) (w * 1.3f), (int) (w * ratio)));
+            FrameLayout box = new FrameLayout(getContext());
+            float p4 = Th.dp(getContext(), 4);
+            float c0 = Math.max(0, frame[0] - p4), c1 = Math.max(0, frame[1] - p4), c2 = Math.max(0, frame[2] - p4), c3 = Math.max(0, frame[3] - p4);
+            if (b != null) box.setBackgroundDrawable(round(b));
+            else {
+                box.setBackgroundDrawable(Th.corners(Th.dark ? 0xFF2A2B2E : 0xFF3C4043, c0, c1, c2, c3));
+                if (!Pics.loading.contains(key) && !Pics.failed.containsKey(key) && LinkService.connected()) LinkService.requestImage(m, i);
+            }
+            // כפתור ניגון באמצע
+            FrameLayout pb = new FrameLayout(getContext());
+            pb.setBackgroundDrawable(Th.round(0x99000000, Th.dp(getContext(), 28)));
+            pb.addView(new Glyph(getContext(), Glyph.PLAY, 0xFFFFFFFF), new FrameLayout.LayoutParams(Th.dp(getContext(), 28), Th.dp(getContext(), 28), Gravity.CENTER));
+            box.addView(pb, new FrameLayout.LayoutParams(Th.dp(getContext(), 56), Th.dp(getContext(), 56), Gravity.CENTER));
+            // למטה: "סרטון", וכמה כבר נטען (אם התחילו לצפות)
+            String label = "סרטון";
+            if (Saved.has(getContext(), m.id, i)) label += " · שמור";
+            TextView t = Th.text(getContext(), label, 12.5f, 0xFFFFFFFF, true);
+            t.setPadding(Th.dp(getContext(), 8), Th.dp(getContext(), 2), Th.dp(getContext(), 8), Th.dp(getContext(), 2));
+            t.setBackgroundDrawable(Th.round(0x99000000, Th.dp(getContext(), 10)));
+            FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.RIGHT);
+            tp.setMargins(Th.dp(getContext(), 8), 0, Th.dp(getContext(), 8), Th.dp(getContext(), 8));
+            box.addView(t, tp);
+            box.setOnClickListener(v -> VideoActivity.open(ChatActivity.this, gid, m, i, chatTitle()));
+            box.setOnLongClickListener(v -> { msgMenu(m); return true; });
+            LinearLayout.LayoutParams lp = Th.lp(w, hgt);
+            if (i > 0) lp.topMargin = Th.dp(getContext(), 4);
+            images.addView(box, lp);
         }
 
         void bindReactions(Msg m) {

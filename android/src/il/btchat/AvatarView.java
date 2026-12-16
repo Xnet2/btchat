@@ -13,7 +13,7 @@ import android.view.View;
 /** תמונת פרופיל עגולה, או עיגול צבעוני עם האות הראשונה (כמו בגוגל צ'אט). */
 final class AvatarView extends View {
     private static final int[] COLORS = {0xFF1A73E8, 0xFF188038, 0xFFD93025, 0xFFE37400, 0xFF9334E6, 0xFF007B83, 0xFFC5221F, 0xFF3367D6, 0xFF0B8043, 0xFFAD1457};
-    private String url = "", name = "";
+    private String url = "", name = "", emoji = "";
     private boolean group;
     private Bitmap bmp;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -21,9 +21,13 @@ final class AvatarView extends View {
 
     AvatarView(Context c) { super(c); }
 
-    void set(String name, String url, boolean group) {
+    void set(String name, String url, boolean group) { set(name, url, group, ""); }
+
+    /** emoji: מרחב שבחרו לו אימוג'י בגוגל צ'אט — מוצג במקום התמונה (ואם אין, כמו קודם). */
+    void set(String name, String url, boolean group, String emoji) {
         this.name = name == null ? "" : name;
-        this.url = url == null ? "" : url;
+        this.emoji = emoji == null ? "" : emoji;
+        this.url = this.emoji.length() > 0 ? "" : url == null ? "" : url;
         this.group = group;
         bmp = Pics.avatar(getContext(), this.url);
         invalidate();
@@ -64,6 +68,18 @@ final class AvatarView extends View {
             return;
         }
         p.setStyle(Paint.Style.FILL);
+        if (emoji.length() > 0) {
+            // אימוג'י על רקע בהיר, כמו בגוגל צ'אט
+            p.setColor(Th.SURFACE2);
+            shape(c, w, h, r);
+            p.setColor(0xFF000000);
+            p.setTextSize(r * 1.05f);
+            p.setTypeface(Typeface.DEFAULT);
+            p.setTextAlign(Paint.Align.CENTER);
+            Paint.FontMetrics fe = p.getFontMetrics();
+            c.drawText(emoji, w / 2f, h / 2f - (fe.ascent + fe.descent) / 2f, p);
+            return;
+        }
         p.setColor(group ? Th.SURFACE2 : name.length() > 0 ? colorFor(name) : Th.SURFACE2);
         if (group && name.length() > 0) p.setColor(Th.alpha(colorFor(name), 0x33));
         shape(c, w, h, r);

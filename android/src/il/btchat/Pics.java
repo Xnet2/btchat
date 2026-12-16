@@ -110,9 +110,10 @@ final class Pics {
         } catch (Exception ignored) { }
     }
 
+    /** המטמון: תמונות, הודעות קוליות וסרטונים שנצפו (לא כולל ה"שמורים"). */
     static long cacheSize(Context c) {
         long n = 0;
-        for (String dir : new String[]{"img", "aud"}) {
+        for (String dir : new String[]{"img", "aud", "vid"}) {
             File[] fs = new File(c.getCacheDir(), dir).listFiles();
             if (fs != null) for (File f : fs) n += f.length();
         }
@@ -124,6 +125,7 @@ final class Pics {
             File[] fs = new File(c.getCacheDir(), dir).listFiles();
             if (fs != null) for (File f : fs) f.delete();
         }
+        Vid.clearAll(c);
         mem.evictAll();
     }
 }

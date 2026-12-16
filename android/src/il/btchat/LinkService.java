@@ -147,6 +147,33 @@ public final class LinkService extends Service {
         return send(json("t", "older", "g", gid, "before", before));
     }
 
+    /** צ'אט פתוח על המסך: בדיקה קלה מדי פעם, כדי שהודעות שנמחקו בגוגל צ'אט ייעלמו גם כאן. */
+    static boolean check(String gid) {
+        return send(json("t", "chk", "g", gid));
+    }
+
+    /** תשובה לבקשת פרטי מרחב (תיאור וכללים). */
+    interface InfoCallback { void info(String gid, String err); }
+    static volatile InfoCallback infoCallback;
+
+    static boolean requestInfo(String gid) {
+        return send(json("t", "info", "g", gid));
+    }
+
+    /** פתיחת קישור בדפדפן של המחשב. */
+    static boolean openUrlOnPc(String url) {
+        return send(json("t", "url", "u", url));
+    }
+
+    /** סרטון: vid = להכין במחשב ולקבל את הגודל, vr = חלק מהקובץ. */
+    static boolean videoInfo(String id, int i, String k, String ct) {
+        return send(json("t", "vid", "id", id, "i", i, "k", k, "ct", ct));
+    }
+
+    static boolean videoChunk(String id, int i, String k, String ct, long off, int n) {
+        return send(json("t", "vr", "id", id, "i", i, "k", k, "ct", ct, "off", off, "n", n));
+    }
+
     /** שולח הודעה (נשמרת מיד בנגן כ"שולח…"). */
     static Msg sendMessage(Context c, String gid, String text, String thread) {
         return sendMessage(c, gid, text, thread, null, null, null);
@@ -388,6 +415,7 @@ public final class LinkService extends Service {
             sync.put("t", "sync");
             sync.put("known", Store.get(this).known());
             write(sync.toString());
+            Vid.resume();
             BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"), 64 * 1024);
             String line;
             while ((line = r.readLine()) != null) {
@@ -404,6 +432,7 @@ public final class LinkService extends Service {
                 out = null;
                 synchronized (mediaQueue) { mediaQueue.clear(); mediaInFlight = 0; }
                 Pics.loading.clear();
+                Vid.linkLost();
                 Store.googleOk = false;
                 Store.get(this).failSending("החיבור למחשב נותק");
                 BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
@@ -525,6 +554,7 @@ public final class LinkService extends Service {
                 if (o.has("data")) Pics.saveImage(this, o.optString("id"), o.optInt("i"), o.optString("data"));
                 else Pics.failed.put(key, o.optString("err", "שגיאה"));
                 Pics.loading.remove(key);
+                Saved.onImage(this, o.optString("id"), o.optInt("i"));
                 mediaDone();
                 imagesChanged();
                 break;
@@ -538,6 +568,26 @@ public final class LinkService extends Service {
                 imagesChanged();
                 break;
             }
+            case "info": {
+                String gid = o.optString("g"), err = o.optString("err");
+                if (err.length() == 0) st.setInfo(gid, o);
+                main.post(() -> {
+                    InfoCallback cb = infoCallback;
+                    if (cb != null) cb.info(gid, err);
+                });
+                break;
+            }
+            case "url": {
+                boolean ok = o.optBoolean("ok");
+                main.post(() -> android.widget.Toast.makeText(this, ok ? "הקישור נפתח במחשב" : "לא ניתן לפתוח את הקישור במחשב", android.widget.Toast.LENGTH_SHORT).show());
+                break;
+            }
+            case "vinfo":
+                Vid.onInfo(this, o.optString("id"), o.optInt("i"), o.optLong("size"), o.optString("err"));
+                break;
+            case "vd":
+                Vid.onChunk(this, o.optString("id"), o.optInt("i"), o.optLong("off"), o.optString("data"), o.optString("err"));
+                break;
             default:
                 break;
         }

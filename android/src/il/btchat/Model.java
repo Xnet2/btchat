@@ -43,12 +43,24 @@ final class Model {
 
         int images() { return a == null ? 0 : a.length(); }
 
+        /** האם הקובץ המצורף במקום i הוא סרטון (התמונה שלו היא תמונה מקדימה). */
+        boolean isVideo(int i) {
+            JSONObject o = a == null ? null : a.optJSONObject(i);
+            return o != null && o.optInt("v") == 1;
+        }
+
+        boolean hasVideo() {
+            for (int i = 0; i < images(); i++) if (isVideo(i)) return true;
+            return false;
+        }
+
         /** טקסט קצר לרשימת הצ'אטים ולהתראות. */
         String preview() {
             if (del) return "ההודעה נמחקה";
             if (text.trim().length() > 0) return text.trim().replace('\n', ' ');
             if (local.length() > 0) return "שלח/ה תמונה";
             if (au != null && au.length() > 0) return "🎤 הודעה קולית";
+            if (hasVideo()) return "שלח/ה סרטון";
             if (images() > 0) return "שלח/ה תמונה";
             if (note.length() > 0) return note.startsWith("📎") || note.startsWith("📄") ? "שלח/ה קובץ" : note.startsWith("🎬") ? "שלח/ה סרטון" : note.replace('\n', ' ');
             return "";
@@ -113,6 +125,8 @@ final class Model {
 
     static final class Chat {
         String gid = "", name = "", av = "";
+        String em = "";            // אימוג'י שנבחר כתמונת המרחב
+        String desc = "", rules = "";   // תיאור המרחב והכללים שלו (נשמרים לצפייה בלי חיבור)
         boolean dm;
         String[] users = new String[0];
         long sort, lastRead, unread;
@@ -131,6 +145,7 @@ final class Model {
         void apply(JSONObject o) {
             name = o.optString("n", name);
             av = o.optString("av", "");
+            em = o.optString("em", "");
             dm = o.optBoolean("dm", dm);
             JSONArray u = o.optJSONArray("u");
             if (u != null) {
@@ -154,12 +169,17 @@ final class Model {
             c.notified = o.optLong("nt");
             c.readSent = o.optLong("rs");
             c.noMore = o.optBoolean("nm");
+            c.desc = o.optString("desc");
+            c.rules = o.optString("rules");
             return c;
         }
 
         JSONObject toJson() throws JSONException {
             JSONObject o = new JSONObject();
             o.put("g", gid).put("n", name).put("av", av).put("dm", dm).put("s", sort).put("lr", lastRead).put("un", unread);
+            if (em.length() > 0) o.put("em", em);
+            if (desc.length() > 0) o.put("desc", desc);
+            if (rules.length() > 0) o.put("rules", rules);
             JSONArray u = new JSONArray();
             for (String s : users) u.put(s);
             o.put("u", u);

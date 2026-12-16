@@ -286,12 +286,37 @@ final class Store {
     }
 
     synchronized void markDeleted(String gid, String id) {
-        for (Msg m : messages(gid)) if (m.id.equals(id)) { m.del = true; m.text = ""; m.a = null; m.r = null; m.f = null; m.q = null; m.note = ""; }
+        for (Msg m : messages(gid)) if (m.id.equals(id)) wipe(m);
         Chat c = chats.get(gid);
         if (c != null && c.snippet != null && c.snippet.id.equals(id)) { c.snippet.del = true; c.snippet.text = ""; dirtyChats = true; }
         dirtyMsgs.add(gid);
         scheduleSave();
         changed(gid);
+    }
+
+    /** הודעה שנמחקה: נשאר רק הסימון "ההודעה נמחקה". גם התמונות, הקול והסרטון שלה נמחקים מהמטמון (לא מה"שמורים"). */
+    private void wipe(Msg m) {
+        if (m.id.length() > 0) {
+            for (int i = 0; i < Math.max(m.images(), 1); i++) {
+                Pics.imageFile(app, m.id, i).delete();
+                Vid.forget(app, m.id, i);
+            }
+            int na = m.au == null ? 0 : m.au.length();
+            for (int i = 0; i < na; i++) Pics.audioFile(app, m.id, i).delete();
+        }
+        m.del = true; m.text = ""; m.a = null; m.au = null; m.r = null; m.f = null; m.q = null; m.note = ""; m.rc = 0; m.rp = null;
+    }
+
+    /** פרטי המרחב (תיאור וכללים) שהגיעו מהמחשב. */
+    synchronized void setInfo(String gid, JSONObject o) {
+        Chat c = chats.get(gid);
+        if (c == null) return;
+        c.desc = o.optString("d");
+        c.rules = o.optString("r");
+        if (o.optString("em").length() > 0) c.em = o.optString("em");
+        dirtyChats = true;
+        scheduleSave();
+        changed(null);
     }
 
     synchronized void touched(String gid) {
@@ -357,10 +382,58 @@ final class Store {
     }
 
     /**
+     * הודעות שנמחקו בגוגל צ'אט: המחשב שולח את הנושאים האחרונים (הכי פעילים) בצ'אט.
+     * הודעה ששמורה בנגן, שנמצאת בטווח הזמן שהתשובה מכסה ולא הגיעה בה — נמחקה.
+     *
+     * הטווח: הנושאים מגיעים לפי זמן הפעילות האחרון שלהם, ולכן כל נושא שזמן הפעילות שלו מאוחר
+     * מהנושא הכי "ישן" שבתשובה חייב להופיע בה. הודעה ראשית שנכתבה אחרי הזמן הזה — הנושא שלה פעיל
+     * לפחות מאז, ולכן הייתה אמורה להגיע. תשובות בשרשור: לפי התשובה הכי מוקדמת שהגיעה באותו שרשור.
+     */
+    private int prune(List<Msg> l, JSONArray items) {
+        Map<String, Long> topicLast = new HashMap<>();     // זמן הפעילות האחרון בכל נושא שבתשובה
+        Map<String, Long> firstReply = new HashMap<>();    // התשובה הכי מוקדמת שהגיעה בכל שרשור
+        Set<String> heads = new HashSet<>(), ids = new HashSet<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject o = items.optJSONObject(i);
+            if (o == null) continue;
+            String id = o.optString("id"), th = o.optString("th");
+            if (id.length() == 0) continue;
+            ids.add(id);
+            String topic = th.length() > 0 ? th : id;
+            long t = Math.max(o.optLong("time"), o.optLong("rl"));
+            Long prev = topicLast.get(topic);
+            if (prev == null || t > prev) topicLast.put(topic, t);
+            if (o.optBoolean("in")) {
+                Long f = firstReply.get(topic);
+                if (f == null || o.optLong("time") < f) firstReply.put(topic, o.optLong("time"));
+            } else heads.add(topic);
+        }
+        if (topicLast.isEmpty()) return 0;
+        long since = Long.MAX_VALUE;
+        for (long t : topicLast.values()) since = Math.min(since, t);
+        int n = 0;
+        for (Msg x : l) {
+            if (x.id.length() == 0 || x.del || x.state != Msg.OK || ids.contains(x.id)) continue;
+            String topic = x.th.length() > 0 ? x.th : x.id;
+            boolean gone;
+            if (!x.in) gone = x.time >= since;
+            else if (!heads.contains(topic)) gone = false;                       // השרשור לא בתשובה — אי אפשר לדעת
+            else {
+                Long f = firstReply.get(topic);
+                gone = f == null ? true : x.time >= f;                         // השרשור הגיע בלי תשובות בכלל: כולן נמחקו
+            }
+            if (gone) { wipe(x); n++; }
+        }
+        return n;
+    }
+
+    /**
      * מיזוג הודעות מהמחשב. מחזיר את ההודעות שלא היו קודם (לצורך התראות).
+     * older=false: התשובה מכסה את ההודעות האחרונות, ולכן גם מזהים הודעות שנמחקו בגוגל צ'אט.
      */
     synchronized List<Msg> merge(String gid, JSONArray items, boolean older, boolean noMoreOlder) {
         List<Msg> l = messages(gid);
+        if (!older) prune(l, items);
         Map<String, Integer> idx = new HashMap<>();
         for (int i = 0; i < l.size(); i++) idx.put(l.get(i).key(), i);
         List<Msg> added = new ArrayList<>();

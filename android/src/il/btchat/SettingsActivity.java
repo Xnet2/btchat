@@ -47,6 +47,15 @@ public final class SettingsActivity extends Activity implements LinkService.List
     private void build() {
         body.removeAllViews();
 
+        section("שמורים");
+        int ns = Saved.list(this).size();
+        action(Glyph.SAVE, "תמונות וסרטונים שמורים",
+                ns == 0 ? "אפשר לצפות בהם גם בלי חיבור למחשב" : (ns == 1 ? "פריט אחד" : ns + " פריטים") + " · " + Fmt.size(Saved.totalSize(this)) + " · גם בלי חיבור",
+                () -> {
+                    startActivity(new Intent(this, SavedActivity.class));
+                    overridePendingTransition(il.btchat.player.R.anim.in_left, il.btchat.player.R.anim.stay);
+                });
+
         section("חיבור");
         LinearLayout link = Th.row(this);
         link.setPadding(Th.dp(this, 24), Th.dp(this, 12), Th.dp(this, 24), Th.dp(this, 12));
@@ -98,9 +107,9 @@ public final class SettingsActivity extends Activity implements LinkService.List
         });
 
         section("אחסון");
-        action(Glyph.IMAGE, "מחיקת התמונות השמורות", Fmt.size(Pics.cacheSize(this)), () -> {
+        action(Glyph.IMAGE, "ניקוי תמונות וסרטונים שנצפו", Fmt.size(Pics.cacheSize(this)) + " · ה\"שמורים\" לא נמחקים", () -> {
             Pics.clearImages(this);
-            Toast.makeText(this, "התמונות נמחקו", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "המטמון נוקה", Toast.LENGTH_SHORT).show();
             build();
         });
         action(Glyph.CLOSE, "מחיקת כל ההודעות מהנגן", "הן ייטענו שוב מהמחשב", () -> {
@@ -180,7 +189,7 @@ public final class SettingsActivity extends Activity implements LinkService.List
         Th.load(this);
         if (Th.dark != createdDark) { recreate(); return; }
         LinkService.listener = this;
-        onLinkChanged();
+        build();   // למשל מספר השמורים, אחרי חזרה מהמסך שלהם
     }
 
     @Override

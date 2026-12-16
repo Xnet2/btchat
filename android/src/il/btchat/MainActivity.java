@@ -452,7 +452,7 @@ public final class MainActivity extends Activity implements Store.Listener, Link
             Chat c = shown.get(pos);
             Store st = Store.get(getContext());
             String t = st.title(c);
-            av.set(t, st.chatAvatar(c), !c.dm);
+            av.set(t, st.chatAvatar(c), !c.dm, c.dm ? "" : c.em);
             boolean unread = c.hasUnread();
             boolean home = tab == 0;
             name.setText(t);

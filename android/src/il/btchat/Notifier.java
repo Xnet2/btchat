@@ -139,7 +139,7 @@ final class Notifier {
         }
         try {
             int size = c.getResources().getDimensionPixelSize(android.R.dimen.notification_large_icon_width);
-            b.setLargeIcon(avatar(c, st.title(chat), st.chatAvatar(chat), !chat.dm, size));
+            b.setLargeIcon(avatar(c, st.title(chat), st.chatAvatar(chat), !chat.dm, chat.dm ? "" : chat.em, size));
         } catch (Exception ignored) { }
         if (Build.VERSION.SDK_INT >= 21) {
             b.setColor(0xFF0B57D0);
@@ -170,9 +170,9 @@ final class Notifier {
         return PendingIntent.getBroadcast(c, (act + gid).hashCode(), i, flags());
     }
 
-    private static Bitmap avatar(Context c, String name, String url, boolean group, int size) {
+    private static Bitmap avatar(Context c, String name, String url, boolean group, String emoji, int size) {
         AvatarView v = new AvatarView(c);
-        v.set(name, url, group);
+        v.set(name, url, group, emoji);
         v.measure(size, size);
         v.layout(0, 0, size, size);
         Bitmap b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
