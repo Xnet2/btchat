@@ -422,6 +422,12 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == VideoActivity.REQ) {
+            // חזרה ממסך מלא: הסרטון ממשיך בצ'אט מאותו מקום
+            if (inlineVideo != null && data != null && inlineVideo.key().equals(data.getStringExtra("key")))
+                inlineVideo.resumeAt(data.getIntExtra("pos", 0), data.getBooleanExtra("play", false));
+            return;
+        }
         if (req != PICK || res != RESULT_OK || data == null || data.getData() == null) return;
         final android.net.Uri uri = data.getData();
         Toast.makeText(this, "מכין את התמונה…", Toast.LENGTH_SHORT).show();
@@ -670,6 +676,56 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
         if (LinkService.loadCallback == this) LinkService.loadCallback = null;
         if (recorder != null) stopRecording(false);
         Voice.stop();
+        if (inlineVideo != null) inlineVideo.pause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (inlineVideo != null) { inlineVideo.release(); inlineVideo = null; }
+        super.onDestroy();
+    }
+
+    // ---------------------------------------------------------------- סרטון שמתנגן בתוך הצ'אט
+
+    /** הסרטון שמתנגן עכשיו בצ'אט (אחד בכל פעם). נשמר גם כשהשורה נבנית מחדש. */
+    private ChatVideo inlineVideo;
+
+    private final ChatVideo.Host videoHost = new ChatVideo.Host() {
+        @Override
+        void started(ChatVideo v) {
+            if (inlineVideo != null && inlineVideo != v) inlineVideo.release();
+            inlineVideo = v;
+            Voice.stop();
+        }
+
+        @Override
+        void fullscreen(ChatVideo v) {
+            Msg m = findMsg(v.id);
+            if (m == null) return;
+            int pos = v.position();
+            boolean play = v.isPlaying();
+            if (inlineVideo != v) started(v);
+            v.handOff();
+            VideoActivity.open(ChatActivity.this, gid, m, v.idx, chatTitle(), pos, play);
+        }
+
+        @Override
+        void download(ChatVideo v) {
+            Msg m = findMsg(v.id);
+            if (m != null) Saved.save(ChatActivity.this, m, v.idx, chatTitle());
+        }
+
+        @Override
+        void longPress(ChatVideo v) {
+            Msg m = findMsg(v.id);
+            if (m != null) msgMenu(m);
+        }
+    };
+
+    private Msg findMsg(String id) {
+        if (id == null || id.length() == 0) return null;
+        for (Msg x : Store.get(this).snapshot(gid)) if (id.equals(x.id)) return x;
+        return null;
     }
 
     // ---------------------------------------------------------------- הקלטת הודעה קולית
@@ -1557,41 +1613,32 @@ public final class ChatActivity extends Activity implements Store.Listener, Link
         }
 
         /**
-         * סרטון: התמונה המקדימה (קטנה — נטענת לבד כשההודעה על המסך) עם כפתור ניגון.
-         * הסרטון עצמו מתחיל לרדת רק בלחיצה על ניגון.
+         * סרטון, בעיצוב הנגן של גוגל צ'אט: התמונה המקדימה (קטנה — נטענת לבד כשההודעה על המסך)
+         * עם כפתורי הנגן. מתנגן כאן בתוך הצ'אט; הסרטון מתחיל לרדת רק בלחיצה על ניגון.
          */
         void addVideo(Msg m, int i, Bitmap b, int w, String key) {
             JSONObject at = m.a.optJSONObject(i);
             int vw = at != null ? at.optInt("w") : 0, vh = at != null ? at.optInt("h") : 0;
-            float ratio = b != null ? b.getHeight() / (float) b.getWidth() : vw > 0 && vh > 0 ? vh / (float) vw : 0.5625f;
-            int hgt = Math.max(Th.dp(getContext(), 120), Math.min((int) (w * 1.3f), (int) (w * ratio)));
-            FrameLayout box = new FrameLayout(getContext());
+            float ratio = vw > 0 && vh > 0 ? vh / (float) vw : b != null ? b.getHeight() / (float) b.getWidth() : 0.5625f;
+            int hgt = Math.max(Th.dp(getContext(), 160), Math.min((int) (w * 1.35f), (int) (w * ratio)));
             float p4 = Th.dp(getContext(), 4);
             float c0 = Math.max(0, frame[0] - p4), c1 = Math.max(0, frame[1] - p4), c2 = Math.max(0, frame[2] - p4), c3 = Math.max(0, frame[3] - p4);
-            if (b != null) box.setBackgroundDrawable(round(b));
-            else {
-                box.setBackgroundDrawable(Th.corners(Th.dark ? 0xFF2A2B2E : 0xFF3C4043, c0, c1, c2, c3));
-                if (!Pics.loading.contains(key) && !Pics.failed.containsKey(key) && LinkService.connected()) LinkService.requestImage(m, i);
+            ChatVideo v;
+            if (inlineVideo != null && key.equals(inlineVideo.key())) {
+                // זה הסרטון שמתנגן: אותו נגן עובר לשורה החדשה, בלי לעצור
+                v = inlineVideo;
+                if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
+            } else {
+                v = new ChatVideo(getContext(), false);
+                v.host = videoHost;
+                v.setSource(m.id, i, at != null ? at.optString("k") : "", at != null ? at.optString("ct") : "", vw, vh);
             }
-            // כפתור ניגון באמצע
-            FrameLayout pb = new FrameLayout(getContext());
-            pb.setBackgroundDrawable(Th.round(0x99000000, Th.dp(getContext(), 28)));
-            pb.addView(new Glyph(getContext(), Glyph.PLAY, 0xFFFFFFFF), new FrameLayout.LayoutParams(Th.dp(getContext(), 28), Th.dp(getContext(), 28), Gravity.CENTER));
-            box.addView(pb, new FrameLayout.LayoutParams(Th.dp(getContext(), 56), Th.dp(getContext(), 56), Gravity.CENTER));
-            // למטה: "סרטון", וכמה כבר נטען (אם התחילו לצפות)
-            String label = "סרטון";
-            if (Saved.has(getContext(), m.id, i)) label += " · שמור";
-            TextView t = Th.text(getContext(), label, 12.5f, 0xFFFFFFFF, true);
-            t.setPadding(Th.dp(getContext(), 8), Th.dp(getContext(), 2), Th.dp(getContext(), 8), Th.dp(getContext(), 2));
-            t.setBackgroundDrawable(Th.round(0x99000000, Th.dp(getContext(), 10)));
-            FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.RIGHT);
-            tp.setMargins(Th.dp(getContext(), 8), 0, Th.dp(getContext(), 8), Th.dp(getContext(), 8));
-            box.addView(t, tp);
-            box.setOnClickListener(v -> VideoActivity.open(ChatActivity.this, gid, m, i, chatTitle()));
-            box.setOnLongClickListener(v -> { msgMenu(m); return true; });
+            if (b != null || v != inlineVideo) v.setThumb(b);
+            v.setCorners(c0, c1, c2, c3);
+            if (b == null && !Pics.loading.contains(key) && !Pics.failed.containsKey(key) && LinkService.connected()) LinkService.requestImage(m, i);
             LinearLayout.LayoutParams lp = Th.lp(w, hgt);
             if (i > 0) lp.topMargin = Th.dp(getContext(), 4);
-            images.addView(box, lp);
+            images.addView(v, lp);
         }
 
         void bindReactions(Msg m) {

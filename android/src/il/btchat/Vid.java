@@ -34,7 +34,11 @@ final class Vid {
 
     /** עדכון לממשק (התקדמות / מוכן / שגיאה). נקרא בתהליכון הראשי. */
     interface Listener { void videoChanged(Entry e); }
-    static volatile Listener listener;
+    private static final List<Listener> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    static void addListener(Listener l) { if (!listeners.contains(l)) listeners.add(l); }
+
+    static void removeListener(Listener l) { listeners.remove(l); }
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final Map<String, Entry> entries = new HashMap<>();
@@ -50,6 +54,7 @@ final class Vid {
         int cursor;                           // מאיזה חלק להמשיך להביא
         boolean wantAll;                      // להביא את כל הקובץ (צפייה או שמירה)
         boolean infoAsked, abort;
+        int users;                            // כמה נגנים צופים בו עכשיו (בצ'אט ובמסך מלא)
         String err = "";
         RandomAccessFile raf;
         long lastMapSave;
@@ -144,11 +149,21 @@ final class Vid {
         pump(e);
     }
 
-    /** הצפייה נסגרה: מפסיקים להביא (אלא אם ביקשו לשמור), ומשחררים קריאה שמחכה. */
-    static void stop(Entry e) {
+    /** נגן מתחיל לצפות בסרטון. */
+    static void watch(Context c, Entry e) {
+        synchronized (e) { e.users++; }
+        start(c, e);
+    }
+
+    /**
+     * נגן סיים לצפות: משחררים קריאה שלו שמחכה לחלק (לפני שסוגרים אותו), ואם אף אחד לא צופה
+     * ולא ביקשו לשמור — מפסיקים להביא.
+     */
+    static void unwatch(Entry e, VidSource src) {
+        if (src != null) src.cancelled = true;
         synchronized (e) {
-            e.abort = true;
-            if (e.onComplete.isEmpty()) e.wantAll = false;
+            e.users = Math.max(0, e.users - 1);
+            if (e.users == 0 && e.onComplete.isEmpty()) e.wantAll = false;
             saveMap(e, true);
             e.notifyAll();
         }
@@ -266,7 +281,7 @@ final class Vid {
      * קריאה של הנגן מהסרטון (מתוך MediaDataSource): מחכה עד שהחלק הגיע מהמחשב.
      * מחזירה -1 בסוף הקובץ או כשאין חיבור / שגיאה.
      */
-    static int readAt(Entry e, long pos, byte[] buf, int off, int size) {
+    static int readAt(Entry e, VidSource src, long pos, byte[] buf, int off, int size) {
         if (size <= 0) return 0;
         long deadline = System.currentTimeMillis() + 45000;
         synchronized (e) {
@@ -275,7 +290,7 @@ final class Vid {
             int idx = (int) (pos / CHUNK);
             if (!e.have.get(idx)) e.cursor = idx;
             while (!e.have.get(idx)) {
-                if (e.abort || e.err.length() > 0 || System.currentTimeMillis() > deadline) return -1;
+                if (e.abort || src.cancelled || e.err.length() > 0 || System.currentTimeMillis() > deadline) return -1;
                 pump(e);
                 try { e.wait(400); } catch (InterruptedException ex) { return -1; }
             }
@@ -292,16 +307,21 @@ final class Vid {
         }
     }
 
-    private static Runnable tick;
+    private static final Set<Entry> pending = new HashSet<>();
+    private static boolean tickPosted;
 
+    /** עדכון לממשק — לכל היותר פעם ב-250ms, לכל הסרטונים שהשתנו. */
     private static void changed(Entry e) {
-        if (tick != null) return;
-        tick = () -> {
-            tick = null;
-            Listener l = listener;
-            if (l != null) l.videoChanged(e);
-        };
-        main.postDelayed(tick, 250);
+        synchronized (pending) {
+            pending.add(e);
+            if (tickPosted) return;
+            tickPosted = true;
+        }
+        main.postDelayed(() -> {
+            List<Entry> now;
+            synchronized (pending) { now = new ArrayList<>(pending); pending.clear(); tickPosted = false; }
+            for (Entry x : now) for (Listener l : listeners) l.videoChanged(x);
+        }, 250);
     }
 
     /** הודעה שנמחקה: גם הסרטון שלה יוצא מהמטמון. */

@@ -14,7 +14,8 @@ final class Glyph extends View {
             REFRESH = 16, CHEVRON = 17, MOON = 18, DONE_ALL = 19, ERROR = 20, CLOCK = 21,
             MENU = 22, HOME = 23, CHATS = 24, SPACES = 25, REPLY = 26, ADD_REACTION = 27, HOME_FILL = 28, CHATS_FILL = 29,
             PLUS = 30, FORMAT = 31, EDIT = 32, DELETE = 33, QUOTE = 34, MIC = 35,
-            PLAY = 36, PAUSE = 37, SAVE = 38, INFO = 39, LINK = 40;
+            PLAY = 36, PAUSE = 37, SAVE = 38, INFO = 39, LINK = 40,
+            DOWNLOAD = 41, VOLUME = 42, MUTE = 43, FULLSCREEN = 44, FULLSCREEN_EXIT = 45;
     private int kind;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int color;
@@ -99,6 +100,52 @@ final class Glyph extends View {
                 p.setStyle(Paint.Style.STROKE);
                 cv.drawArc(new RectF(cx - s * 0.27f, cy - s * 0.2f, cx + s * 0.27f, cy + s * 0.24f), 0, 180, false, p);
                 cv.drawLine(cx, cy + s * 0.24f, cx, cy + s * 0.38f, p);
+                break;
+            }
+            case DOWNLOAD: {   // חץ למטה אל קו (Material "download")
+                cv.drawLine(cx, cy - s * 0.34f, cx, cy + s * 0.10f, p);
+                cv.drawLine(cx, cy + s * 0.12f, cx - s * 0.18f, cy - s * 0.06f, p);
+                cv.drawLine(cx, cy + s * 0.12f, cx + s * 0.18f, cy - s * 0.06f, p);
+                cv.drawLine(cx - s * 0.32f, cy + s * 0.34f, cx + s * 0.32f, cy + s * 0.34f, p);
+                break;
+            }
+            case VOLUME:
+            case MUTE: {   // רמקול מלא, ועוד גלי קול (או X כשהקול כבוי)
+                Path sp = new Path();
+                sp.moveTo(cx - s * 0.38f, cy - s * 0.11f);
+                sp.lineTo(cx - s * 0.22f, cy - s * 0.11f);
+                sp.lineTo(cx - s * 0.02f, cy - s * 0.30f);
+                sp.lineTo(cx - s * 0.02f, cy + s * 0.30f);
+                sp.lineTo(cx - s * 0.22f, cy + s * 0.11f);
+                sp.lineTo(cx - s * 0.38f, cy + s * 0.11f);
+                sp.close();
+                p.setStyle(Paint.Style.FILL_AND_STROKE);
+                cv.drawPath(sp, p);
+                p.setStyle(Paint.Style.STROKE);
+                if (kind == VOLUME) {
+                    cv.drawArc(new RectF(cx - s * 0.10f, cy - s * 0.16f, cx + s * 0.22f, cy + s * 0.16f), -55, 110, false, p);
+                    cv.drawArc(new RectF(cx - s * 0.16f, cy - s * 0.34f, cx + s * 0.40f, cy + s * 0.34f), -55, 110, false, p);
+                } else {
+                    cv.drawLine(cx + s * 0.12f, cy - s * 0.12f, cx + s * 0.36f, cy + s * 0.12f, p);
+                    cv.drawLine(cx + s * 0.36f, cy - s * 0.12f, cx + s * 0.12f, cy + s * 0.12f, p);
+                }
+                break;
+            }
+            case FULLSCREEN:
+            case FULLSCREEN_EXIT: {   // ארבע פינות: כלפי חוץ (מסך מלא) או כלפי פנים (יציאה ממסך מלא)
+                float o = s * 0.34f, l = s * 0.15f;
+                for (int q = 0; q < 4; q++) {
+                    float sx = (q == 0 || q == 3) ? -1 : 1, sy = q < 2 ? -1 : 1;
+                    if (kind == FULLSCREEN) {
+                        float x = cx + sx * o, y = cy + sy * o;
+                        cv.drawLine(x, y, x - sx * l, y, p);
+                        cv.drawLine(x, y, x, y - sy * l, p);
+                    } else {
+                        float ix = cx + sx * (o - l), iy = cy + sy * (o - l);
+                        cv.drawLine(ix, iy, ix + sx * l, iy, p);
+                        cv.drawLine(ix, iy, ix, iy + sy * l, p);
+                    }
+                }
                 break;
             }
             case PLAY: {   // משולש מלא (ניגון) — תמיד פונה ימינה, כמו בכל נגן
